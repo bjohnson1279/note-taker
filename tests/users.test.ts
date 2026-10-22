@@ -24,29 +24,29 @@ describe('Users API', () => {
     await prisma.$disconnect();
   });
 
-  // ── POST /users ─────────────────────────────────────────────────────
+  // ── POST /users (public — no X-User-Id required) ───────────────────
 
   it('should create a new user (201)', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/users',
-      payload: { email: 'alice@bluestaq.com', name: 'Alice' },
+      payload: { email: 'alice@example.com', name: 'Alice' },
     });
 
     expect(res.statusCode).toBe(201);
     const body = res.json();
-    expect(body.email).toBe('alice@bluestaq.com');
+    expect(body.email).toBe('alice@example.com');
     expect(body.name).toBe('Alice');
     expect(body.id).toBeDefined();
   });
 
   it('should reject a duplicate email (409)', async () => {
-    await prisma.user.create({ data: { email: 'dup@bluestaq.com', name: 'First' } });
+    await prisma.user.create({ data: { email: 'dup@example.com', name: 'First' } });
 
     const res = await app.inject({
       method: 'POST',
       url: '/users',
-      payload: { email: 'dup@bluestaq.com', name: 'Second' },
+      payload: { email: 'dup@example.com', name: 'Second' },
     });
 
     expect(res.statusCode).toBe(409);
@@ -63,7 +63,7 @@ describe('Users API', () => {
     expect(res.statusCode).toBe(400);
   });
 
-  // ── GET /users ──────────────────────────────────────────────────────
+  // ── GET /users (public — no X-User-Id required) ────────────────────
 
   it('should list all users', async () => {
     await prisma.user.createMany({
@@ -79,7 +79,7 @@ describe('Users API', () => {
     expect(res.json()).toHaveLength(2);
   });
 
-  // ── GET /users/:id ──────────────────────────────────────────────────
+  // ── GET /users/:id (public — no X-User-Id required) ────────────────
 
   it('should return a user with their team memberships', async () => {
     const user = await prisma.user.create({ data: { email: 'solo@test.com', name: 'Solo' } });
@@ -104,4 +104,3 @@ describe('Users API', () => {
     expect(res.statusCode).toBe(404);
   });
 });
-

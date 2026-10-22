@@ -20,16 +20,16 @@ describe('Notes API', () => {
     await prisma.team.deleteMany();
     await prisma.user.deleteMany();
 
-    // Seed common fixtures: one user and one team with the user as a member
+    // Seed common fixtures: one user and one team with the user as ADMIN member
     const user = await prisma.user.create({
-      data: { email: 'author@bluestaq.com', name: 'Author' },
+      data: { email: 'author@example.com', name: 'Author' },
     });
     userId = user.id;
 
     const team = await prisma.team.create({ data: { name: 'Engineering' } });
     teamId = team.id;
 
-    await prisma.teamMember.create({ data: { teamId, userId } });
+    await prisma.teamMember.create({ data: { teamId, userId, role: 'ADMIN' } });
   });
 
   afterAll(async () => {
@@ -43,6 +43,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
+      headers: { 'x-user-id': userId },
       payload: {
         title: 'My Note',
         content: 'Private thoughts',
@@ -63,6 +64,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
+      headers: { 'x-user-id': userId },
       payload: { title: 'Shared Note', authorId: userId, teamId },
     });
 
@@ -78,28 +80,88 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
+      headers: { 'x-user-id': outsider.id },
       payload: { title: 'Sneaky', authorId: outsider.id, teamId },
     });
 
     expect(res.statusCode).toBe(403);
   });
 
-  it('should return 404 if the author does not exist', async () => {
+  it('should reject creating a note as someone else (403)', async () => {
+    const other = await prisma.user.create({
+      data: { email: 'other@test.com', name: 'Other' },
+    });
+
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
+      headers: { 'x-user-id': other.id },
+      payload: { title: 'Impersonation', authorId: userId },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().message).toContain('authorId must match X-User-Id');
+  });
+
+  it('should return 401 without X-User-Id header', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/notes',
+      payload: { title: 'No Auth', authorId: userId },
+    });
+
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('should return 404 if the author does not exist', async () => {
+    const fakeId = '00000000-0000-0000-0000-000000000000';
+    const res = await app.inject({
+      method: 'POST',
+      url: '/notes',
+      headers: { 'x-user-id': fakeId },
       payload: {
         title: 'Orphan',
-        authorId: '00000000-0000-0000-0000-000000000000',
+        authorId: fakeId,
       },
     });
 
-    expect(res.statusCode).toBe(404);
+    // Identity middleware returns 401 for non-existent user
+    expect(res.statusCode).toBe(401);
   });
 
   // ── GET /notes ──────────────────────────────────────────────────────
 
-  it('should list all notes with pagination metadata', async () => {
+  it('should only return notes the caller has access to', async () => {
+    const outsider = await prisma.user.create({
+      data: { email: 'outsider@test.com', name: 'Outsider' },
+    });
+
+    // Create: 1 personal note for author, 1 team note, 1 personal note for outsider
+    await prisma.note.createMany({
+      data: [
+        { title: 'My Personal', authorId: userId },
+        { title: 'Team Note', authorId: userId, teamId },
+        { title: 'Their Personal', authorId: outsider.id },
+      ],
+    });
+
+    // Author should see own personal + team note (2), NOT outsider's personal
+    const res = await app.inject({
+      method: 'GET',
+      url: '/notes',
+      headers: { 'x-user-id': userId },
+    });
+
+    expect(res.statusCode).toBe(200);
+    const body = res.json();
+    expect(body.data).toHaveLength(2);
+    const titles = body.data.map((n: any) => n.title);
+    expect(titles).toContain('My Personal');
+    expect(titles).toContain('Team Note');
+    expect(titles).not.toContain('Their Personal');
+  });
+
+  it('should list notes with pagination metadata', async () => {
     await prisma.note.createMany({
       data: [
         { title: 'A', authorId: userId },
@@ -107,7 +169,11 @@ describe('Notes API', () => {
       ],
     });
 
-    const res = await app.inject({ method: 'GET', url: '/notes' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/notes',
+      headers: { 'x-user-id': userId },
+    });
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -122,12 +188,13 @@ describe('Notes API', () => {
     });
     await prisma.teamMember.create({ data: { teamId, userId: other.id } });
 
-    await prisma.note.create({ data: { title: 'Mine', authorId: userId } });
-    await prisma.note.create({ data: { title: 'Theirs', authorId: other.id } });
+    await prisma.note.create({ data: { title: 'Mine', authorId: userId, teamId } });
+    await prisma.note.create({ data: { title: 'Theirs', authorId: other.id, teamId } });
 
     const res = await app.inject({
       method: 'GET',
       url: `/notes?authorId=${userId}`,
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.json().data).toHaveLength(1);
@@ -143,6 +210,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes?teamId=${teamId}`,
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.json().data).toHaveLength(1);
@@ -160,6 +228,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes?tag=security',
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.statusCode).toBe(200);
@@ -187,6 +256,7 @@ describe('Notes API', () => {
     const resTitle = await app.inject({
       method: 'GET',
       url: '/notes?q=kubernetes',
+      headers: { 'x-user-id': userId },
     });
     expect(resTitle.statusCode).toBe(200);
     expect(resTitle.json().data).toHaveLength(1);
@@ -196,6 +266,7 @@ describe('Notes API', () => {
     const resContent = await app.inject({
       method: 'GET',
       url: '/notes?q=tacos',
+      headers: { 'x-user-id': userId },
     });
     expect(resContent.statusCode).toBe(200);
     expect(resContent.json().data).toHaveLength(1);
@@ -205,20 +276,21 @@ describe('Notes API', () => {
     const resEmpty = await app.inject({
       method: 'GET',
       url: '/notes?q=nonexistentquery',
+      headers: { 'x-user-id': userId },
     });
     expect(resEmpty.statusCode).toBe(200);
     expect(resEmpty.json().data).toHaveLength(0);
   });
 
   it('should paginate notes using limit and cursor', async () => {
-    // Seed 3 notes
-    const n1 = await prisma.note.create({
+    // Seed 3 notes with staggered creation
+    await prisma.note.create({
       data: { title: 'Page Note 1', authorId: userId },
     });
-    const n2 = await prisma.note.create({
+    await prisma.note.create({
       data: { title: 'Page Note 2', authorId: userId },
     });
-    const n3 = await prisma.note.create({
+    await prisma.note.create({
       data: { title: 'Page Note 3', authorId: userId },
     });
 
@@ -226,6 +298,7 @@ describe('Notes API', () => {
     const page1Res = await app.inject({
       method: 'GET',
       url: '/notes?limit=2',
+      headers: { 'x-user-id': userId },
     });
     expect(page1Res.statusCode).toBe(200);
     const page1 = page1Res.json();
@@ -237,6 +310,7 @@ describe('Notes API', () => {
     const page2Res = await app.inject({
       method: 'GET',
       url: `/notes?limit=2&cursor=${page1.pagination.nextCursor}`,
+      headers: { 'x-user-id': userId },
     });
     expect(page2Res.statusCode).toBe(200);
     const page2 = page2Res.json();
@@ -252,11 +326,15 @@ describe('Notes API', () => {
       data: { title: 'Detail', authorId: userId, teamId },
     });
 
-    const res = await app.inject({ method: 'GET', url: `/notes/${note.id}` });
+    const res = await app.inject({
+      method: 'GET',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+    });
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
-    expect(body.author.email).toBe('author@bluestaq.com');
+    expect(body.author.email).toBe('author@example.com');
     expect(body.team.name).toBe('Engineering');
   });
 
@@ -264,9 +342,46 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes/00000000-0000-0000-0000-000000000000',
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.statusCode).toBe(404);
+  });
+
+  it('should return 403 when a non-member reads a team note', async () => {
+    const outsider = await prisma.user.create({
+      data: { email: 'outsider@test.com', name: 'Outsider' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Team Secret', authorId: userId, teamId },
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': outsider.id },
+    });
+
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('should return 403 when another user reads a personal note', async () => {
+    const other = await prisma.user.create({
+      data: { email: 'other@test.com', name: 'Other' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Private', authorId: userId },
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': other.id },
+    });
+
+    expect(res.statusCode).toBe(403);
   });
 
   // ── PUT /notes/:id — OCC & Revision Tracking ────────────────────────
@@ -285,6 +400,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
       payload: {
         title: 'Updated Title',
         content: 'Updated Content',
@@ -301,6 +417,7 @@ describe('Notes API', () => {
     const historyRes = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}/history`,
+      headers: { 'x-user-id': userId },
     });
 
     expect(historyRes.statusCode).toBe(200);
@@ -326,6 +443,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
       payload: { title: 'Too Late', version: 1 },
     });
 
@@ -338,19 +456,164 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: '/notes/00000000-0000-0000-0000-000000000000',
+      headers: { 'x-user-id': userId },
       payload: { title: 'Ghost', version: 1 },
     });
 
     expect(res.statusCode).toBe(404);
   });
 
+  it('should return 403 when a non-member updates a team note', async () => {
+    const outsider = await prisma.user.create({
+      data: { email: 'outsider@test.com', name: 'Outsider' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Protected', authorId: userId, teamId, version: 1 },
+    });
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': outsider.id },
+      payload: { title: 'Hacked', version: 1 },
+    });
+
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('should return 400 for invalid editorId', async () => {
+    const note = await prisma.note.create({
+      data: { title: 'Edit Me', authorId: userId, version: 1 },
+    });
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+      payload: {
+        title: 'New Title',
+        version: 1,
+        editorId: '00000000-0000-0000-0000-000000000000',
+      },
+    });
+
+    expect(res.statusCode).toBe(400);
+    expect(res.json().message).toContain('Editor');
+  });
+
+  it('should skip version bump on no-op update', async () => {
+    const note = await prisma.note.create({
+      data: { title: 'Stable', content: 'Content', tags: ['a'], authorId: userId, version: 1 },
+    });
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+      payload: { title: 'Stable', content: 'Content', tags: ['a'], version: 1 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().message).toBe('No changes detected');
+    expect(res.json().data.version).toBe(1);
+
+    // No revision should have been created
+    const revisions = await prisma.noteRevision.findMany({
+      where: { noteId: note.id },
+    });
+    expect(revisions).toHaveLength(0);
+  });
+
+  it('should allow sharing an existing personal note to a team via PUT', async () => {
+    const note = await prisma.note.create({
+      data: { title: 'Was Personal', authorId: userId, version: 1 },
+    });
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+      payload: { teamId, version: 1 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.teamId).toBe(teamId);
+  });
+
+  it('should allow unsharing a team note back to personal via PUT', async () => {
+    const note = await prisma.note.create({
+      data: { title: 'Was Shared', authorId: userId, teamId, version: 1 },
+    });
+
+    const res = await app.inject({
+      method: 'PUT',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+      payload: { teamId: null, version: 1 },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().data.teamId).toBeNull();
+  });
+
+  it('should detect concurrent update race with 409', async () => {
+    const note = await prisma.note.create({
+      data: { title: 'Raced', authorId: userId, teamId, version: 1 },
+    });
+
+    const teammate = await prisma.user.create({
+      data: { email: 'racer@test.com', name: 'Racer' },
+    });
+    await prisma.teamMember.create({ data: { teamId, userId: teammate.id } });
+
+    // Fire two concurrent updates with the same version
+    const [res1, res2] = await Promise.all([
+      app.inject({
+        method: 'PUT',
+        url: `/notes/${note.id}`,
+        headers: { 'x-user-id': userId },
+        payload: { title: 'Update A', version: 1 },
+      }),
+      app.inject({
+        method: 'PUT',
+        url: `/notes/${note.id}`,
+        headers: { 'x-user-id': teammate.id },
+        payload: { title: 'Update B', version: 1 },
+      }),
+    ]);
+
+    const statuses = [res1.statusCode, res2.statusCode].sort();
+    // One should succeed (200), the other should conflict (409)
+    expect(statuses).toEqual([200, 409]);
+  });
+
   it('should return 404 for history of non-existent note', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes/00000000-0000-0000-0000-000000000000/history',
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.statusCode).toBe(404);
+  });
+
+  it('should return 403 when a non-member reads history of a team note', async () => {
+    const outsider = await prisma.user.create({
+      data: { email: 'outsider@test.com', name: 'Outsider' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Team Secret', authorId: userId, teamId },
+    });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/notes/${note.id}/history`,
+      headers: { 'x-user-id': outsider.id },
+    });
+
+    expect(res.statusCode).toBe(403);
   });
 
   // ── DELETE /notes/:id ───────────────────────────────────────────────
@@ -360,7 +623,11 @@ describe('Notes API', () => {
       data: { title: 'Doomed', authorId: userId },
     });
 
-    const res = await app.inject({ method: 'DELETE', url: `/notes/${note.id}` });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': userId },
+    });
 
     expect(res.statusCode).toBe(204);
 
@@ -373,8 +640,45 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: '/notes/00000000-0000-0000-0000-000000000000',
+      headers: { 'x-user-id': userId },
     });
 
     expect(res.statusCode).toBe(404);
+  });
+
+  it('should return 403 when a non-member deletes a team note', async () => {
+    const outsider = await prisma.user.create({
+      data: { email: 'outsider@test.com', name: 'Outsider' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Protected', authorId: userId, teamId },
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': outsider.id },
+    });
+
+    expect(res.statusCode).toBe(403);
+  });
+
+  it('should return 403 when another user deletes a personal note', async () => {
+    const other = await prisma.user.create({
+      data: { email: 'other@test.com', name: 'Other' },
+    });
+
+    const note = await prisma.note.create({
+      data: { title: 'Private', authorId: userId },
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/notes/${note.id}`,
+      headers: { 'x-user-id': other.id },
+    });
+
+    expect(res.statusCode).toBe(403);
   });
 });

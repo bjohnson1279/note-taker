@@ -69,6 +69,7 @@ model Note {
 
   @@index([authorId])
   @@index([teamId])
+  @@index([createdAt, id])
   @@map("notes")
 }
 

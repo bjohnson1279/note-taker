@@ -6,6 +6,7 @@ import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyCors from '@fastify/cors';
 import fastifyRateLimit from '@fastify/rate-limit';
 import { prisma } from './lib/prisma.js';
+import { identityPlugin } from './lib/identity.js';
 import { noteRoutes } from './routes/notes.routes.js';
 import { userRoutes } from './routes/users.routes.js';
 import { teamRoutes } from './routes/teams.routes.js';
@@ -59,7 +60,7 @@ export async function buildServer() {
     openapi: {
       info: {
         title: 'Team Notes Service API',
-        description: 'A collaborative note-taking REST API — Bluestaq Senior Staff SE Assessment',
+        description: 'A collaborative note-taking REST API with team-based access control and optimistic concurrency',
         version: '1.0.0',
       },
     },
@@ -101,6 +102,9 @@ export async function buildServer() {
       });
     }
   });
+
+  // ── Stub Identity (X-User-Id header) ────────────────────────────────
+  await app.register(identityPlugin);
 
   // ── Domain Routes ───────────────────────────────────────────────────
   await app.register(userRoutes);
