@@ -1,6 +1,6 @@
 import Fastify from 'fastify';
 import { randomUUID } from 'node:crypto';
-import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
+import { jsonSchemaTransform, serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import fastifySwagger from '@fastify/swagger';
 import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyCors from '@fastify/cors';
@@ -63,6 +63,8 @@ export async function buildServer() {
         version: '1.0.0',
       },
     },
+    // Without this the Zod objects themselves end up in the docs, not JSON Schema
+    transform: jsonSchemaTransform,
   });
 
   await app.register(fastifySwaggerUi, {
