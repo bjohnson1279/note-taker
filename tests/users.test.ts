@@ -66,19 +66,50 @@ describe('Users API', () => {
 
   // ── GET /users ────────────────────
 
-  it('should list all users', async () => {
-    await prisma.user.createMany({
+  /** Alice and Bob share one team, Bob and Carol another. Dave is in none. */
+  const createPeople = async () => {
+    const [alice, bob, carol, dave] = await Promise.all(
+      ['alice', 'bob', 'carol', 'dave'].map((name) =>
+        prisma.user.create({ data: { email: `${name}@test.com`, name } }),
+      ),
+    );
+    const [ab, bc] = await Promise.all(
+      ['AB', 'BC'].map((name) => prisma.team.create({ data: { name } })),
+    );
+    await prisma.teamMember.createMany({
       data: [
-        { email: 'a@test.com', name: 'A' },
-        { email: 'b@test.com', name: 'B' },
+        { teamId: ab.id, userId: alice.id },
+        { teamId: ab.id, userId: bob.id },
+        { teamId: bc.id, userId: bob.id, role: 'ADMIN' },
+        { teamId: bc.id, userId: carol.id },
       ],
     });
+    return { alice, bob, carol, dave };
+  };
 
-    const caller = await prisma.user.findFirstOrThrow();
-    const res = await app.inject({ method: 'GET', url: '/users', headers: await signIn(caller.id) });
+  const getAs = async (userId: string, url: string) =>
+    app.inject({ method: 'GET', url, headers: await signIn(userId) });
+
+  const emails = (res: { json: () => { email: string }[] }) => res.json().map((u) => u.email).sort();
+
+  it('should list only the caller and people who share a team with them', async () => {
+    const { alice, bob, dave } = await createPeople();
+
+    expect(emails(await getAs(alice.id, '/users'))).toEqual(['alice@test.com', 'bob@test.com']);
+    expect(emails(await getAs(bob.id, '/users'))).toEqual(['alice@test.com', 'bob@test.com', 'carol@test.com']);
+    expect(emails(await getAs(dave.id, '/users'))).toEqual(['dave@test.com']);
+  });
+
+  it('should find anyone by their exact email, so they can be added to a team', async () => {
+    const { alice, dave } = await createPeople();
+
+    const res = await getAs(alice.id, '/users?email=DAVE@test.com');
 
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toHaveLength(2);
+    expect(res.json()).toHaveLength(1);
+    expect(res.json()[0].id).toBe(dave.id);
+    expect((await getAs(alice.id, '/users?email=nobody@test.com')).json()).toEqual([]);
+    expect((await getAs(alice.id, '/users?email=dave')).statusCode).toBe(400);
   });
 
   it('should not show names and emails without a session (401)', async () => {
@@ -124,6 +155,24 @@ describe('Users API', () => {
     expect(body.email).toBe('solo@test.com');
     expect(body.teams).toHaveLength(1);
     expect(body.teams[0].team.name).toBe('Alpha Squad');
+  });
+
+  it('should show a teammate, but only the teams they share with the caller', async () => {
+    const { alice, bob } = await createPeople();
+
+    const res = await getAs(alice.id, `/users/${bob.id}`);
+
+    expect(res.statusCode).toBe(200);
+    expect(res.json().teams.map((t: { team: { name: string } }) => t.team.name)).toEqual(['AB']);
+  });
+
+  it('should answer for a stranger as if they did not exist (404)', async () => {
+    const { alice, carol } = await createPeople();
+
+    const res = await getAs(alice.id, `/users/${carol.id}`);
+
+    expect(res.statusCode).toBe(404);
+    expect(res.body).not.toContain('carol');
   });
 
   it('should return 404 for an unknown user', async () => {

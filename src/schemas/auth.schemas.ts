@@ -2,8 +2,18 @@ import { z } from 'zod';
 
 // ── Request Schemas ───────────────────────────────────────────────────
 
-/** Emails are compared in lower case, so one address is one account. */
-export const Email = z.string().email('Must be a valid email address').toLowerCase();
+/** Larger than any valid sign-up or login, and small enough to be cheap to refuse. */
+export const CREDENTIALS_BODY_LIMIT = 16 * 1024;
+
+/**
+ * Emails are compared in lower case, so one address is one account.
+ * 254 characters is the longest address that can receive mail.
+ */
+export const Email = z
+  .string()
+  .max(254, 'Email must be at most 254 characters')
+  .email('Must be a valid email address')
+  .toLowerCase();
 
 export const NewPassword = z
   .string()

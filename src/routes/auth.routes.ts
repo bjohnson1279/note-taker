@@ -1,6 +1,6 @@
 import { FastifyInstance } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { LoginBody } from '../schemas/auth.schemas.js';
+import { CREDENTIALS_BODY_LIMIT, LoginBody } from '../schemas/auth.schemas.js';
 import { verifyPassword } from '../lib/password.js';
 import { createSession, endSession } from '../lib/sessions.js';
 import { prisma } from '../lib/prisma.js';
@@ -18,6 +18,7 @@ export async function authRoutes(app: FastifyInstance) {
 
   // ── LOG IN ──────────────────────────────────────────────────────────
   server.post('/auth/login', {
+    bodyLimit: CREDENTIALS_BODY_LIMIT,
     // Each attempt is deliberately expensive to check, so allow fewer per IP too
     config: { rateLimit: { max: process.env.NODE_ENV === 'test' ? 10_000 : 20 } },
     schema: {

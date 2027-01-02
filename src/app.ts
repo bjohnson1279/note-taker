@@ -6,6 +6,7 @@ import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyCors from '@fastify/cors';
 import fastifyRateLimit from '@fastify/rate-limit';
 import { prisma } from './lib/prisma.js';
+import { setErrorResponses } from './lib/errors.js';
 import { identityPlugin, isPublicRoute } from './lib/identity.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { noteRoutes } from './routes/notes.routes.js';
@@ -40,6 +41,7 @@ export async function buildServer() {
   // from a single source of truth — no separate OpenAPI YAML to maintain.
   app.setValidatorCompiler(validatorCompiler);
   app.setSerializerCompiler(serializerCompiler);
+  setErrorResponses(app);
 
   // ── Security & Hardening ────────────────────────────────────────────
   // 1. CORS: Enable Cross-Origin Resource Sharing for web & client consumers
