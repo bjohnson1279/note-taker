@@ -93,6 +93,24 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 - **Use HTTPS in production.** Passwords and tokens are sent with requests.
 - **Not included yet:** password reset and email verification, which both need an email service.
 
+### Running behind a proxy
+
+Behind a proxy or load balancer, every request seems to come from the proxy, so all visitors share one set of IP limits. To give each visitor their own, set `TRUST_PROXY` to the proxy's address or range, as the API sees it:
+
+```bash
+TRUST_PROXY=10.0.0.5                  # one proxy
+TRUST_PROXY=10.0.0.0/24,172.20.0.3    # a range and another address
+```
+
+The API then reads the visitor's address from the `X-Forwarded-For` header, but only on requests from those addresses.
+
+- **List every proxy in the chain** (such as a CDN and a load balancer). Visitors otherwise share the limits of the first one that isn't listed.
+- **The proxy must add the visitor's address** to `X-Forwarded-For`, without a port number.
+- **Make sure visitors can't reach the API directly** from a trusted address. With Docker, requests to a published port can all seem to come from Docker's own gateway. If you trust that gateway, publish the port on `127.0.0.1` only, or visitors can invent an address and avoid the limits.
+- **To find the address,** send a request through the proxy before setting this, and look for `remoteAddress` in the API's log.
+
+The API refuses to start if the value isn't a list of addresses or ranges.
+
 | Resource | Rule |
 |----------|------|
 | **Personal notes** (`teamId = null`) | Only the author can read, update, or delete |
@@ -171,6 +189,7 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 │   │   ├── prisma.ts   # Prisma singleton client
 │   │   ├── errors.ts   # Error responses that don't reveal internals
 │   │   ├── identity.ts # Session check that sets the caller on each request
+│   │   ├── trustedProxies.ts # Which proxies may report a visitor's address
 │   │   ├── password.ts # Password hashing (scrypt)
 │   │   └── sessions.ts # Session tokens: create, look up, end
 │   ├── routes/
@@ -187,6 +206,7 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 ├── tests/
 │   ├── auth.test.ts    # Sign up, login, sessions, logout and attempt limits
 │   ├── errors.test.ts  # Error responses and unstorable input
+│   ├── proxy.test.ts   # Visitor addresses and limits behind a proxy
 │   ├── users.test.ts   # User endpoint integration tests
 │   ├── teams.test.ts   # Team endpoint + ADMIN role tests
 │   ├── notes.test.ts   # Note CRUD, access control, OCC, search & pagination tests
@@ -362,13 +382,14 @@ npm test
 
 **The tests delete all data in their database**, so they use their own one, set by `TEST_DATABASE_URL` in `.env` (see `.env.example`). They never use `DATABASE_URL`, and they refuse to start unless the test database's name ends in `_test`. `npm test` creates that database if needed and applies the migrations.
 
-**What's covered (117 automated tests):**
+**What's covered (126 automated tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
 - **Authentication:** Sign up, login, logout, session expiry, attempt limits, and 401 for missing or invalid tokens
 - **ADMIN role enforcement:** Non-ADMINs blocked from team member management (403)
 - **User privacy:** People outside your teams are hidden (404) unless you know their exact email
 - **Overload limits:** Sign-ups per IP address, email length and request size
+- **Proxies:** Each visitor gets their own limits, and faked addresses are ignored
 - **Error responses:** Unexpected errors don't reveal database details
 - **Self-removal:** Users can leave teams without ADMIN role
 - OCC: successful update, conflict detection (409), and not-found (404)

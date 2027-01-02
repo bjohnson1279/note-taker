@@ -30,6 +30,7 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
+      TRUST_PROXY: ${TRUST_PROXY:-}
       DATABASE_URL: postgresql://postgres:postgres@postgres:5432/notes_db?schema=public
     ports:
       - "3000:3000"

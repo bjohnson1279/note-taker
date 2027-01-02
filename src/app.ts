@@ -8,6 +8,7 @@ import fastifyRateLimit from '@fastify/rate-limit';
 import { prisma } from './lib/prisma.js';
 import { setErrorResponses } from './lib/errors.js';
 import { identityPlugin, isPublicRoute } from './lib/identity.js';
+import { trustedProxies } from './lib/trustedProxies.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { noteRoutes } from './routes/notes.routes.js';
 import { userRoutes } from './routes/users.routes.js';
@@ -20,6 +21,8 @@ import { teamRoutes } from './routes/teams.routes.js';
 export async function buildServer() {
   const app = Fastify({
     logger: process.env.NODE_ENV === 'test' ? false : true,
+    // Behind a proxy, this is what gives each visitor their own rate limits
+    trustProxy: trustedProxies(process.env.TRUST_PROXY),
     // Adopt incoming X-Request-Id from API gateways / service mesh or generate a cryptographically strong UUID
     genReqId: (req) => {
       const incomingId = req.headers['x-request-id'];
