@@ -80,7 +80,7 @@ curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
 | Resource | Rule |
 |----------|------|
 | **Personal notes** (`teamId = null`) | Only the author can read, update, or delete |
-| **Team notes** (`teamId` set) | Only members of that team can read, update, or delete |
+| **Team notes** (`teamId` set) | Only members of that team can read or update; only the author (while still a member) or a team ADMIN can delete |
 | **Team member management** | Only team ADMINs can add or remove members (users can self-remove) |
 | **Note creation** | `authorId` must match `X-User-Id`; for team notes, the author must be a team member |
 | **User registration & listing** | Public (no `X-User-Id` required) |
@@ -127,7 +127,7 @@ curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
 | `GET` | `/notes/:id` | Get a note by ID (access-controlled) |
 | `GET` | `/notes/:id/history` | Get revision audit trail for a note (access-controlled) |
 | `PUT` | `/notes/:id` | Update a note (OCC versioning + captures revision snapshot; supports `teamId` to share/unshare) |
-| `DELETE` | `/notes/:id` | Delete a note (access-controlled) |
+| `DELETE` | `/notes/:id` | Delete a note and its history (team notes: author or team ADMIN only) |
 
 ---
 
@@ -324,7 +324,7 @@ docker compose up -d postgres
 npm test
 ```
 
-**What's covered (67 automated integration tests):**
+**What's covered (71 automated integration tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
 - **Identity enforcement:** Missing `X-User-Id` header returns 401
@@ -335,6 +335,7 @@ npm test
 - **No-op update detection:** Unchanged fields don't bump version or write a revision
 - **Note sharing/unsharing:** Share a personal note to a team and unshare it back via PUT
 - **Unshare/move permissions:** Only the author or a team ADMIN can take a note away from its team (403)
+- **Delete permissions:** Only the author or a team ADMIN can delete a team note (403)
 - **Editor attribution:** Edits can't be credited to another user (403)
 - Revision history tracking and history endpoint (`GET /notes/:id/history`)
 - Tagging and PostgreSQL array filtering (`?tag=...`)
