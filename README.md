@@ -1,8 +1,6 @@
 # Collaborative Team Note-Taking Service
 
-A REST API backend for small teams to capture, organize, and collaborate on notes — with built-in conflict resolution via optimistic concurrency control.
-
-Built as part of the **Bluestaq Senior Staff Software Engineer** assessment.
+A REST API backend for small teams to capture, organize, and collaborate on notes — with built-in conflict resolution via optimistic concurrency control and team-based access control.
 
 ---
 
@@ -22,7 +20,7 @@ Built as part of the **Bluestaq Senior Staff Software Engineer** assessment.
 
 ## Quick Start
 
-> **Prerequisites:** Docker (or Node.js ≥ 20 if running outside Docker).
+> **Prerequisites:** Docker (or Node.js ≥ 24 if running outside Docker).
 
 You can run the entire stack containerized with one command, or run PostgreSQL in Docker while developing locally on your host.
 
@@ -70,6 +68,28 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 
 ---
 
+## Identity & Access Control
+
+All protected endpoints require an `X-User-Id` header containing a valid user UUID. This header-based stub replaces a full authentication layer (JWT, OAuth, etc.) while enforcing real authorization rules:
+
+```bash
+# Example: list notes as user alice
+curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
+```
+
+| Resource | Rule |
+|----------|------|
+| **Personal notes** (`teamId = null`) | Only the author can read, update, or delete |
+| **Team notes** (`teamId` set) | Only members of that team can read, update, or delete |
+| **Team member management** | Only team ADMINs can add or remove members (users can self-remove) |
+| **Note creation** | `authorId` must match `X-User-Id`; for team notes, the author must be a team member |
+| **User registration & listing** | Public (no `X-User-Id` required) |
+| **Health probes & docs** | Public |
+
+> In production, the `X-User-Id` header would be replaced by a Fastify `preHandler` hook extracting the user ID from a verified JWT — the authorization logic stays the same.
+
+---
+
 ## API Reference
 
 ### System
@@ -80,7 +100,7 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 | `GET` | `/health/ready` | Readiness probe (verifies database connectivity) |
 | `GET` | `/docs` | Interactive Swagger UI |
 
-### Users
+### Users (Public)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -88,26 +108,26 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 | `GET` | `/users` | List all users |
 | `GET` | `/users/:id` | Get a user by ID (includes team memberships) |
 
-### Teams
+### Teams (Requires `X-User-Id`)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/teams` | Create a team |
+| `POST` | `/teams` | Create a team (caller auto-added as ADMIN) |
 | `GET` | `/teams` | List all teams (with member/note counts) |
 | `GET` | `/teams/:id` | Get team details + member roster |
-| `POST` | `/teams/:id/members` | Add a user to a team |
-| `DELETE` | `/teams/:id/members/:userId` | Remove a user from a team |
+| `POST` | `/teams/:id/members` | Add a user to a team (ADMIN only) |
+| `DELETE` | `/teams/:id/members/:userId` | Remove a user from a team (ADMIN only, or self-removal) |
 
-### Notes
+### Notes (Requires `X-User-Id`)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/notes` | Create a note (personal or team-shared; supports `tags`) |
-| `GET` | `/notes` | List & search notes (`?authorId=`, `?teamId=`, `?tag=`, `?q=`, `?cursor=`, `?limit=`) |
-| `GET` | `/notes/:id` | Get a note by ID |
-| `GET` | `/notes/:id/history` | Get immutable revision audit trail for a note |
-| `PUT` | `/notes/:id` | Update a note (OCC versioning + captures revision snapshot) |
-| `DELETE` | `/notes/:id` | Delete a note |
+| `GET` | `/notes` | List & search notes (`?authorId=`, `?teamId=`, `?tag=`, `?q=`, `?cursor=`, `?limit=`) — access-scoped |
+| `GET` | `/notes/:id` | Get a note by ID (access-controlled) |
+| `GET` | `/notes/:id/history` | Get revision audit trail for a note (access-controlled) |
+| `PUT` | `/notes/:id` | Update a note (OCC versioning + captures revision snapshot; supports `teamId` to share/unshare) |
+| `DELETE` | `/notes/:id` | Delete a note (access-controlled) |
 
 ---
 
@@ -122,22 +142,23 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 │   ├── seed.ts         # Idempotent demo database seed script
 │   └── migrations/     # Versioned SQL migration files
 ├── src/
-│   ├── app.ts          # Fastify app factory (plugins, routes)
+│   ├── app.ts          # Fastify app factory (plugins, identity, routes)
 │   ├── server.ts       # Entry point with graceful shutdown (SIGINT/SIGTERM)
 │   ├── lib/
-│   │   └── prisma.ts   # Prisma singleton client
+│   │   ├── prisma.ts   # Prisma singleton client
+│   │   └── identity.ts # X-User-Id header identity stub & access control hook
 │   ├── routes/
 │   │   ├── users.routes.ts # User CRUD handlers
-│   │   ├── teams.routes.ts # Team + membership handlers
-│   │   └── notes.routes.ts # Note CRUD, search, pagination & OCC handlers
+│   │   ├── teams.routes.ts # Team + membership handlers (ADMIN enforcement)
+│   │   └── notes.routes.ts # Note CRUD, search, pagination, OCC & access control
 │   └── schemas/
 │       ├── user.schemas.ts # Zod request schemas for Users
 │       ├── team.schemas.ts # Zod request schemas for Teams
 │       └── note.schemas.ts # Zod request schemas for Notes
 ├── tests/
 │   ├── users.test.ts   # User endpoint integration tests
-│   ├── teams.test.ts   # Team endpoint integration tests
-│   ├── notes.test.ts   # Note CRUD, search, pagination & OCC tests
+│   ├── teams.test.ts   # Team endpoint + ADMIN role tests
+│   ├── notes.test.ts   # Note CRUD, access control, OCC, search & pagination tests
 │   └── system.test.ts  # Health probes and correlation ID tests
 ├── Dockerfile          # Multi-stage production container build
 ├── docker-compose.yml  # Multi-container orchestration (PostgreSQL + API)
@@ -148,6 +169,7 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 
 - **`app.ts` vs `server.ts` split** — The app factory is free of side effects, so tests can import it without starting a listener. This is the [Fastify-recommended testing pattern](https://fastify.dev/docs/latest/Guides/Testing/).
 - **Schemas separated from routes** — Route files stay focused on HTTP handling; validation logic lives alongside its type definitions.
+- **Identity as a plugin** — `identity.ts` registers a Fastify `preHandler` hook that runs before all protected routes, keeping access control centralized and testable.
 - **Flat query filters** over deeply nested REST routes (e.g. `GET /notes?teamId=X` instead of `GET /teams/:id/notes`). Simpler to extend and compose.
 
 ---
@@ -156,42 +178,31 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 
 ### Optimistic Concurrency Control (OCC) & Atomic Transactions
 
-The `PUT /notes/:id` endpoint requires the client to provide the note's current `version` number. To prevent race conditions and lost updates without holding pessimistic database locks, the update and its revision snapshot are executed inside an atomic Prisma transaction (`prisma.$transaction`):
+The `PUT /notes/:id` endpoint requires the client to provide the note's current `version` number. To prevent race conditions and lost updates without holding pessimistic database locks, the entire read + update + revision snapshot is executed inside a single atomic Prisma transaction (`prisma.$transaction`):
 
 ```ts
 const updateResult = await prisma.$transaction(async (tx) => {
-  // 1. Atomic conditional update — only affects rows matching the expected version
+  // 1. Read the current note INSIDE the transaction for snapshot safety
+  const currentNote = await tx.note.findUnique({ where: { id } });
+
+  // 2. Access control check
+  // 3. No-op detection (skip if nothing changed)
+
+  // 4. Atomic conditional update — only affects rows matching the expected version
   const updatedCount = await tx.note.updateMany({
     where: { id, version },
-    data: {
-      ...(title !== undefined && { title }),
-      ...(content !== undefined && { content }),
-      ...(tags !== undefined && { tags }),
-      version: { increment: 1 },
-    },
+    data: { ...changes, version: { increment: 1 } },
   });
 
   if (updatedCount.count === 0) {
     return null; // Concurrent modification occurred (version mismatch)
   }
 
-  // 2. Snapshot the prior state into note_revisions
-  await tx.noteRevision.create({
-    data: {
-      noteId: id,
-      version: currentNote.version,
-      title: currentNote.title,
-      content: currentNote.content,
-      tags: currentNote.tags,
-      editorId: editorId || currentNote.authorId,
-    },
-  });
+  // 5. Snapshot the prior state into note_revisions
+  await tx.noteRevision.create({ ... });
 
-  // 3. Return the refreshed note
-  return tx.note.findUniqueOrThrow({
-    where: { id },
-    include: { author: true, team: true },
-  });
+  // 6. Return the refreshed note
+  return tx.note.findUniqueOrThrow({ where: { id } });
 });
 ```
 
@@ -205,13 +216,18 @@ If another user modified the note since the client last fetched it (version mism
 **Why `updateMany` inside a transaction instead of `update`?**
 Prisma's standard `update()` method restricts the `where` clause to `@id` or `@unique` fields. Because `version` is not uniquely indexed on its own, `updateMany` is used with a compound filter `{ id, version }`. Wrapping `updateMany` and `noteRevision.create` in `prisma.$transaction` guarantees that the atomic version increment and the historical snapshot commit together with full ACID isolation.
 
-### No Authentication Layer
+**No-op detection:** If the submitted fields are identical to the current values, the update is skipped entirely — no version bump, no revision entry.
 
-User identity is passed explicitly (e.g., `authorId` in the request body) rather than extracted from a JWT or session. This is a deliberate scope decision:
+### Identity & Authorization Model
 
-- The assessment focuses on data modeling, API design, and concurrency — not auth plumbing
-- Adding auth is straightforward: a Fastify `preHandler` hook would extract the user ID from a token and attach it to the request, replacing the explicit `authorId` field
-- The authorization checks that _are_ present (e.g., verifying team membership before creating a shared note) demonstrate the pattern without the auth infrastructure
+User identity is extracted from the `X-User-Id` HTTP header — a lightweight stub that demonstrates the authorization model without requiring full authentication infrastructure (JWT issuance, refresh tokens, etc.):
+
+- **Personal notes** are accessible only to the author
+- **Team notes** are accessible only to members of the note's team
+- **Team administration** (add/remove members) requires the `ADMIN` role
+- Access control is enforced on **every read, update, and delete** — not just on create
+
+In production, a Fastify `preHandler` hook would extract the user ID from a verified JWT and populate `request.callerId` in exactly the same way — the downstream authorization logic would not change.
 
 ### UUIDs over Auto-Increment IDs
 
@@ -225,31 +241,36 @@ A note's `teamId` field determines its visibility:
 
 | `teamId` | Visibility |
 |-----------|------------|
-| `null` | Personal — visible only via the author's `authorId` filter |
-| set | Shared — visible to all members of that team |
+| `null` | Personal — accessible only to the author |
+| set | Shared — accessible to all members of that team |
 
-This single-field approach keeps the schema simple. A more complex system might use a separate `note_shares` join table for per-user sharing, but for team-scoped collaboration this is sufficient.
+Notes can be shared or unshared after creation by setting `teamId` in a `PUT /notes/:id` request. This single-field approach keeps the schema simple. A more complex system might use a separate `note_shares` join table for per-user sharing, but for team-scoped collaboration this is sufficient.
 
-### Keyset (Cursor-based) Pagination vs. Offset Pagination
+### Keyset (Cursor-based) Pagination
 
 The `GET /notes` endpoint implements keyset cursor pagination rather than classic `OFFSET/LIMIT`:
-- **Performance at scale:** `OFFSET N` forces the database engine to scan and discard $N$ rows before returning results, degrading query latency from $O(1)$ to $O(N)$ as page numbers increase. Keyset pagination utilizes the indexed `createdAt` / `id` boundary to jump directly to target tuples in $O(1)$ constant time.
-- **Consistency under concurrent mutations:** In high-write collaborative apps, if notes are inserted or deleted while a client navigates pages, offset pagination produces duplicate rows or skipped records ("page drift"). Keyset pagination guarantees that every note is returned exactly once.
-- **Pre-flight count avoidance:** The query requests `limit + 1` records; if an extra record is returned, `hasMore: true` and `nextCursor` are populated without issuing an expensive full-table `COUNT(*)` scan.
+- **Performance at scale:** `OFFSET N` forces the database engine to scan and discard $N$ rows before returning results, degrading latency as page depth increases. Keyset pagination uses the indexed `(createdAt, id)` boundary to jump efficiently.
+- **Stable ordering:** Results are ordered by `(createdAt DESC, id DESC)`. The compound sort key ensures deterministic pagination even when multiple notes share the same `createdAt` timestamp — no rows are skipped or duplicated across pages.
+- **Consistency under concurrent mutations:** In high-write collaborative apps, if notes are inserted or deleted while a client navigates pages, offset pagination produces duplicate rows or skipped records ("page drift"). Keyset pagination is resilient to these mutations.
+- **Pre-flight count avoidance:** The query requests `limit + 1` records; if an extra record is returned, `hasMore: true` and `nextCursor` are populated without issuing a full-table `COUNT(*)` scan.
 
-### Full-Text Keyword Search (`?q=`)
+### Keyword Search (`?q=`)
 
-The `GET /notes?q=...` endpoint performs case-insensitive search across both note `title` and `content`.
-- Matches words or partial terms in titles and markdown bodies.
-- Composable with other query scopes (`?teamId=...&q=architecture`).
-- Returns full author and team relationship metadata in the paginated envelope.
+The `GET /notes?q=...` endpoint performs case-insensitive **substring matching** across both note `title` and `content` via PostgreSQL's `ILIKE '%query%'`.
+- Matches words or partial terms in titles and markdown bodies
+- Composable with other query scopes (`?teamId=...&q=architecture`)
+- Returns full author and team relationship metadata in the paginated envelope
 
-### Immutable Revision History & Collaborative Audit Log
+> **Scale note:** This approach performs a sequential scan. For production datasets exceeding ~100K notes, consider PostgreSQL `tsvector` with a GIN index for true full-text search, or `pg_trgm` for trigram-based fuzzy matching.
 
-Rather than merely incrementing an integer counter for Optimistic Concurrency Control, the API synergizes OCC with full audit tracking:
-- **Zero-drift snapshot creation:** When `PUT /notes/:id` updates a note from version $N$ to $N+1$, the update and the insertion of version $N$ into `note_revisions` occur inside a single atomic database transaction (`prisma.$transaction`).
+### Revision History & Collaborative Audit Log
+
+Rather than merely incrementing an integer counter for Optimistic Concurrency Control, the API synergizes OCC with audit tracking:
+- **Snapshot creation:** When `PUT /notes/:id` updates a note from version $N$ to $N+1$, the prior state is snapshot into `note_revisions` within the same database transaction.
 - **Audit trail retrieval (`GET /notes/:id/history`):** Returns the chronological history of all prior snapshots, complete with editor attribution (`editorId`), previous title, content, tags, and timestamp.
-- **Enterprise resilience:** Enables future features such as revision rollbacks, point-in-time diffing, and forensic auditability in collaborative team workflows.
+- **Editor attribution:** The `editorId` on each revision defaults to the caller (`X-User-Id`), correctly attributing who made each change.
+
+> **Caveat:** Revisions are deleted when their parent note is deleted (`onDelete: Cascade`), and nothing in the database currently prevents edits to revision rows. For true immutability, consider adding a database trigger or policy to reject `UPDATE` and standalone `DELETE` on `note_revisions`.
 
 ### Tags & Native PostgreSQL Array Operations
 
@@ -303,11 +324,18 @@ docker compose up -d postgres
 npm test
 ```
 
-**What's covered (38 automated integration tests):**
+**What's covered (56 automated integration tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
-- Team membership management (add, remove, duplicate detection)
+- **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
+- **Identity enforcement:** Missing `X-User-Id` header returns 401
+- **ADMIN role enforcement:** Non-ADMINs blocked from team member management (403)
+- **Self-removal:** Users can leave teams without ADMIN role
 - OCC: successful update, conflict detection (409), and not-found (404)
-- Immutable revision history tracking and history endpoint (`GET /notes/:id/history`)
+- **Concurrent OCC race:** Two parallel updates — one succeeds (200), one conflicts (409)
+- **No-op update detection:** Unchanged fields don't bump version or write a revision
+- **Note sharing/unsharing:** Share a personal note to a team and unshare it back via PUT
+- **Invalid editorId validation:** Proper 400 instead of 500 for non-existent editor
+- Revision history tracking and history endpoint (`GET /notes/:id/history`)
 - Tagging and PostgreSQL array filtering (`?tag=...`)
 - Keyword search across note titles and content (`?q=...`)
 - Keyset cursor pagination with `limit`, `cursor`, `hasMore`, and `nextCursor`
@@ -319,7 +347,9 @@ npm test
 
 ## What I'd Add Given More Time
 
-- **Authentication & authorization middleware** — JWT-based auth with role-based access control (RBAC)
-- **Soft deletes** — `deletedAt` timestamp instead of hard deletes, with restore capability
+- **Full authentication** — JWT-based auth with token issuance and refresh, replacing the `X-User-Id` stub
+- **Soft deletes** — `deletedAt` timestamp instead of hard deletes, with restore capability (also makes revision history truly durable)
+- **Database-level revision immutability** — A PostgreSQL trigger or policy rejecting `UPDATE` / `DELETE` on `note_revisions`
+- **True full-text search** — PostgreSQL `tsvector` with a GIN index for ranked, stemmed search results
 - **WebSockets / Server-Sent Events (SSE)** — Real-time live updates when a teammate updates a shared note
-
+- **Per-user sharing permissions** — Viewer vs. editor roles on individual notes via a `note_shares` join table

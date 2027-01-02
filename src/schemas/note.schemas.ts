@@ -14,6 +14,7 @@ export const UpdateNoteBody = z.object({
   title: z.string().min(1).max(255).optional(),
   content: z.string().optional(),
   tags: z.array(z.string().trim().min(1).max(50)).optional(),
+  teamId: z.string().uuid('Team ID must be a valid UUID').nullable().optional(),
   version: z.number().int().positive(
     'Version is required for optimistic concurrency control',
   ),
@@ -39,7 +40,7 @@ export const NoteQuerystring = z.object({
     .min(1)
     .max(100)
     .optional()
-    .describe('Full-text keyword search across note title and content'),
+    .describe('Case-insensitive keyword search (substring match) across note title and content'),
   cursor: z
     .string()
     .uuid()

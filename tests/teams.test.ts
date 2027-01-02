@@ -5,6 +5,7 @@ import { FastifyInstance } from 'fastify';
 
 describe('Teams API', () => {
   let app: FastifyInstance;
+  let adminId: string;
 
   beforeAll(async () => {
     app = await buildServer();
@@ -17,6 +18,12 @@ describe('Teams API', () => {
     await prisma.teamMember.deleteMany();
     await prisma.team.deleteMany();
     await prisma.user.deleteMany();
+
+    // Create a user to act as caller/admin
+    const admin = await prisma.user.create({
+      data: { email: 'admin@example.com', name: 'Admin User' },
+    });
+    adminId = admin.id;
   });
 
   afterAll(async () => {
@@ -26,10 +33,11 @@ describe('Teams API', () => {
 
   // ── POST /teams ─────────────────────────────────────────────────────
 
-  it('should create a new team (201)', async () => {
+  it('should create a new team and auto-add creator as ADMIN (201)', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/teams',
+      headers: { 'x-user-id': adminId },
       payload: { name: 'Backend Crew', description: 'Builds APIs' },
     });
 
@@ -37,6 +45,13 @@ describe('Teams API', () => {
     const body = res.json();
     expect(body.name).toBe('Backend Crew');
     expect(body.description).toBe('Builds APIs');
+
+    // Verify the creator was added as ADMIN
+    const membership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId: body.id, userId: adminId } },
+    });
+    expect(membership).not.toBeNull();
+    expect(membership!.role).toBe('ADMIN');
   });
 
   it('should reject a duplicate team name (409)', async () => {
@@ -45,20 +60,34 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/teams',
+      headers: { 'x-user-id': adminId },
       payload: { name: 'Unique Name' },
     });
 
     expect(res.statusCode).toBe(409);
   });
 
+  it('should return 401 without X-User-Id header', async () => {
+    const res = await app.inject({
+      method: 'POST',
+      url: '/teams',
+      payload: { name: 'No Auth Team' },
+    });
+
+    expect(res.statusCode).toBe(401);
+  });
+
   // ── GET /teams ──────────────────────────────────────────────────────
 
   it('should list teams with member and note counts', async () => {
     const team = await prisma.team.create({ data: { name: 'Counted' } });
-    const user = await prisma.user.create({ data: { email: 'c@test.com', name: 'C' } });
-    await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id } });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: adminId } });
 
-    const res = await app.inject({ method: 'GET', url: '/teams' });
+    const res = await app.inject({
+      method: 'GET',
+      url: '/teams',
+      headers: { 'x-user-id': adminId },
+    });
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
@@ -70,21 +99,25 @@ describe('Teams API', () => {
 
   it('should return team details with members', async () => {
     const team = await prisma.team.create({ data: { name: 'Detail' } });
-    const user = await prisma.user.create({ data: { email: 'd@test.com', name: 'D' } });
-    await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id } });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: adminId } });
 
-    const res = await app.inject({ method: 'GET', url: `/teams/${team.id}` });
+    const res = await app.inject({
+      method: 'GET',
+      url: `/teams/${team.id}`,
+      headers: { 'x-user-id': adminId },
+    });
 
     expect(res.statusCode).toBe(200);
     const body = res.json();
     expect(body.members).toHaveLength(1);
-    expect(body.members[0].user.email).toBe('d@test.com');
+    expect(body.members[0].user.email).toBe('admin@example.com');
   });
 
   it('should return 404 for an unknown team', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/teams/00000000-0000-0000-0000-000000000000',
+      headers: { 'x-user-id': adminId },
     });
 
     expect(res.statusCode).toBe(404);
@@ -92,28 +125,66 @@ describe('Teams API', () => {
 
   // ── POST /teams/:id/members ─────────────────────────────────────────
 
-  it('should add a user to a team (201)', async () => {
+  it('should add a user to a team when caller is ADMIN (201)', async () => {
     const team = await prisma.team.create({ data: { name: 'Joinable' } });
-    const user = await prisma.user.create({ data: { email: 'join@test.com', name: 'Joiner' } });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: adminId, role: 'ADMIN' },
+    });
+
+    const user = await prisma.user.create({
+      data: { email: 'join@test.com', name: 'Joiner' },
+    });
 
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
-      payload: { userId: user.id, role: 'ADMIN' },
+      headers: { 'x-user-id': adminId },
+      payload: { userId: user.id, role: 'MEMBER' },
     });
 
     expect(res.statusCode).toBe(201);
     expect(res.json().user.email).toBe('join@test.com');
   });
 
+  it('should reject adding a member when caller is not ADMIN (403)', async () => {
+    const team = await prisma.team.create({ data: { name: 'Restricted' } });
+    const member = await prisma.user.create({
+      data: { email: 'member@test.com', name: 'Member' },
+    });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: member.id, role: 'MEMBER' },
+    });
+
+    const newUser = await prisma.user.create({
+      data: { email: 'new@test.com', name: 'New' },
+    });
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/teams/${team.id}/members`,
+      headers: { 'x-user-id': member.id },
+      payload: { userId: newUser.id },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().message).toContain('ADMIN');
+  });
+
   it('should reject adding a user who is already a member (409)', async () => {
     const team = await prisma.team.create({ data: { name: 'Full' } });
-    const user = await prisma.user.create({ data: { email: 'e@test.com', name: 'E' } });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: adminId, role: 'ADMIN' },
+    });
+
+    const user = await prisma.user.create({
+      data: { email: 'e@test.com', name: 'E' },
+    });
     await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id } });
 
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
+      headers: { 'x-user-id': adminId },
       payload: { userId: user.id },
     });
 
@@ -122,10 +193,14 @@ describe('Teams API', () => {
 
   it('should return 404 when the user does not exist', async () => {
     const team = await prisma.team.create({ data: { name: 'Ghost' } });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: adminId, role: 'ADMIN' },
+    });
 
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
+      headers: { 'x-user-id': adminId },
       payload: { userId: '00000000-0000-0000-0000-000000000000' },
     });
 
@@ -135,28 +210,81 @@ describe('Teams API', () => {
 
   // ── DELETE /teams/:id/members/:userId ───────────────────────────────
 
-  it('should remove a member from a team (204)', async () => {
+  it('should remove a member from a team when caller is ADMIN (204)', async () => {
     const team = await prisma.team.create({ data: { name: 'Shrinking' } });
-    const user = await prisma.user.create({ data: { email: 'f@test.com', name: 'F' } });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: adminId, role: 'ADMIN' },
+    });
+
+    const user = await prisma.user.create({
+      data: { email: 'f@test.com', name: 'F' },
+    });
     await prisma.teamMember.create({ data: { teamId: team.id, userId: user.id } });
 
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/${user.id}`,
+      headers: { 'x-user-id': adminId },
     });
 
     expect(res.statusCode).toBe(204);
   });
 
+  it('should allow a user to remove themselves (204)', async () => {
+    const team = await prisma.team.create({ data: { name: 'Self Remove' } });
+    const member = await prisma.user.create({
+      data: { email: 'selfremove@test.com', name: 'Self' },
+    });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: member.id, role: 'MEMBER' },
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/teams/${team.id}/members/${member.id}`,
+      headers: { 'x-user-id': member.id },
+    });
+
+    expect(res.statusCode).toBe(204);
+  });
+
+  it('should reject removing another member when caller is not ADMIN (403)', async () => {
+    const team = await prisma.team.create({ data: { name: 'Protected' } });
+    const member1 = await prisma.user.create({
+      data: { email: 'member1@test.com', name: 'Member1' },
+    });
+    const member2 = await prisma.user.create({
+      data: { email: 'member2@test.com', name: 'Member2' },
+    });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: member1.id, role: 'MEMBER' },
+    });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: member2.id, role: 'MEMBER' },
+    });
+
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/teams/${team.id}/members/${member2.id}`,
+      headers: { 'x-user-id': member1.id },
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.json().message).toContain('ADMIN');
+  });
+
   it('should return 404 when removing a non-member', async () => {
     const team = await prisma.team.create({ data: { name: 'Empty' } });
+    await prisma.teamMember.create({
+      data: { teamId: team.id, userId: adminId, role: 'ADMIN' },
+    });
 
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/00000000-0000-0000-0000-000000000000`,
+      headers: { 'x-user-id': adminId },
     });
 
     expect(res.statusCode).toBe(404);
   });
 });
-

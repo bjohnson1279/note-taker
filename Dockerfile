@@ -1,5 +1,5 @@
 # ── Stage 1: Build & Dependencies ─────────────────────────────────────
-FROM node:22-alpine AS builder
+FROM node:24-alpine AS builder
 
 # OpenSSL and libc compatibility for Prisma query engine on Alpine
 RUN apk add --no-cache openssl libc6-compat
@@ -23,7 +23,7 @@ COPY src ./src
 RUN npm run build
 
 # ── Stage 2: Production Runner ────────────────────────────────────────
-FROM node:22-alpine AS runner
+FROM node:24-alpine AS runner
 
 # dumb-init provides signal forwarding (SIGTERM, SIGINT) and PID 1 zombie reaping
 RUN apk add --no-cache openssl libc6-compat dumb-init

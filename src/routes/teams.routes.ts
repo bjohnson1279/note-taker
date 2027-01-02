@@ -15,11 +15,12 @@ export async function teamRoutes(app: FastifyInstance) {
   server.post('/teams', {
     schema: {
       body: CreateTeamBody,
-      description: 'Create a new team',
+      description: 'Create a new team. The caller is automatically added as ADMIN.',
       tags: ['Teams'],
     },
   }, async (request, reply) => {
     const { name, description } = request.body;
+    const callerId = request.callerId;
 
     const existing = await prisma.team.findUnique({ where: { name } });
     if (existing) {
@@ -29,7 +30,15 @@ export async function teamRoutes(app: FastifyInstance) {
       });
     }
 
-    const team = await prisma.team.create({ data: { name, description } });
+    // Create the team and add the creator as ADMIN in one transaction
+    const team = await prisma.$transaction(async (tx) => {
+      const newTeam = await tx.team.create({ data: { name, description } });
+      await tx.teamMember.create({
+        data: { teamId: newTeam.id, userId: callerId, role: 'ADMIN' },
+      });
+      return newTeam;
+    });
+
     return reply.code(201).send(team);
   });
 
@@ -81,12 +90,13 @@ export async function teamRoutes(app: FastifyInstance) {
     schema: {
       params: TeamParams,
       body: AddMemberBody,
-      description: 'Add a user to a team',
+      description: 'Add a user to a team (requires ADMIN role)',
       tags: ['Teams'],
     },
   }, async (request, reply) => {
     const { id: teamId } = request.params;
     const { userId, role } = request.body;
+    const callerId = request.callerId;
 
     // Verify both the team and the user exist before creating the membership
     const [team, user] = await Promise.all([
@@ -104,6 +114,17 @@ export async function teamRoutes(app: FastifyInstance) {
       return reply.code(404).send({
         error: 'Not Found',
         message: `User with id "${userId}" not found.`,
+      });
+    }
+
+    // Authorization: caller must be an ADMIN of this team
+    const callerMembership = await prisma.teamMember.findUnique({
+      where: { teamId_userId: { teamId, userId: callerId } },
+    });
+    if (!callerMembership || callerMembership.role !== 'ADMIN') {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Only team ADMINs can add members.',
       });
     }
 
@@ -130,11 +151,12 @@ export async function teamRoutes(app: FastifyInstance) {
   server.delete('/teams/:id/members/:userId', {
     schema: {
       params: RemoveMemberParams,
-      description: 'Remove a user from a team',
+      description: 'Remove a user from a team (requires ADMIN role, or self-removal)',
       tags: ['Teams'],
     },
   }, async (request, reply) => {
     const { id: teamId, userId } = request.params;
+    const callerId = request.callerId;
 
     const membership = await prisma.teamMember.findUnique({
       where: { teamId_userId: { teamId, userId } },
@@ -147,6 +169,19 @@ export async function teamRoutes(app: FastifyInstance) {
       });
     }
 
+    // Authorization: caller must be ADMIN or removing themselves
+    if (callerId !== userId) {
+      const callerMembership = await prisma.teamMember.findUnique({
+        where: { teamId_userId: { teamId, userId: callerId } },
+      });
+      if (!callerMembership || callerMembership.role !== 'ADMIN') {
+        return reply.code(403).send({
+          error: 'Forbidden',
+          message: 'Only team ADMINs can remove other members.',
+        });
+      }
+    }
+
     await prisma.teamMember.delete({
       where: { teamId_userId: { teamId, userId } },
     });
@@ -154,4 +189,3 @@ export async function teamRoutes(app: FastifyInstance) {
     return reply.code(204).send();
   });
 }
-

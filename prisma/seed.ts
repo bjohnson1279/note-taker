@@ -13,27 +13,27 @@ async function main() {
 
   // ── Users ───────────────────────────────────────────────────────────
   const alice = await prisma.user.upsert({
-    where: { email: 'alice.chen@bluestaq.com' },
+    where: { email: 'alice.chen@example.com' },
     update: {},
-    create: { email: 'alice.chen@bluestaq.com', name: 'Alice Chen' },
+    create: { email: 'alice.chen@example.com', name: 'Alice Chen' },
   });
 
   const bob = await prisma.user.upsert({
-    where: { email: 'bob.martinez@bluestaq.com' },
+    where: { email: 'bob.martinez@example.com' },
     update: {},
-    create: { email: 'bob.martinez@bluestaq.com', name: 'Bob Martinez' },
+    create: { email: 'bob.martinez@example.com', name: 'Bob Martinez' },
   });
 
   const carol = await prisma.user.upsert({
-    where: { email: 'carol.nguyen@bluestaq.com' },
+    where: { email: 'carol.nguyen@example.com' },
     update: {},
-    create: { email: 'carol.nguyen@bluestaq.com', name: 'Carol Nguyen' },
+    create: { email: 'carol.nguyen@example.com', name: 'Carol Nguyen' },
   });
 
   const dave = await prisma.user.upsert({
-    where: { email: 'dave.johnson@bluestaq.com' },
+    where: { email: 'dave.johnson@example.com' },
     update: {},
-    create: { email: 'dave.johnson@bluestaq.com', name: 'Dave Johnson' },
+    create: { email: 'dave.johnson@example.com', name: 'Dave Johnson' },
   });
 
   console.log(`  ✔ Users: ${alice.name}, ${bob.name}, ${carol.name}, ${dave.name}`);
@@ -128,7 +128,7 @@ async function main() {
           '',
           '### What to improve',
           '- [x] Add cursor-based pagination before the data grows',
-          '- [x] Set up full-text search on notes',
+          '- [x] Set up keyword search on notes',
           '- [x] Add rate limiting and revision tracking',
         ].join('\n'),
         tags: ['agile', 'retro', 'engineering'],
@@ -242,13 +242,10 @@ async function main() {
 
   // ── Summary ─────────────────────────────────────────────────────────
   console.log('\n✅ Seed complete!\n');
-  console.log('Try these requests:');
-  console.log('  GET  http://localhost:3000/users');
-  console.log('  GET  http://localhost:3000/teams');
-  console.log('  GET  http://localhost:3000/notes');
-  console.log('  GET  http://localhost:3000/notes?tag=security');
-  console.log('  GET  http://localhost:3000/notes?q=principles');
-  console.log(`  GET  http://localhost:3000/notes/${note2.id}/history`);
+  console.log('Try these requests (include X-User-Id header):');
+  console.log(`  curl -H "X-User-Id: ${alice.id}" http://localhost:3000/notes`);
+  console.log(`  curl -H "X-User-Id: ${alice.id}" http://localhost:3000/notes?tag=security`);
+  console.log(`  curl -H "X-User-Id: ${bob.id}" http://localhost:3000/notes/${note2.id}/history`);
   console.log('  GET  http://localhost:3000/docs        ← Swagger UI');
 }
 

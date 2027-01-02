@@ -51,7 +51,7 @@ describe('System & Observability API', () => {
   });
 
   it('should preserve and echo back incoming X-Request-Id from upstream gateway', async () => {
-    const traceId = 'trace-bluestaq-gateway-12345';
+    const traceId = 'trace-upstream-gateway-12345';
     const res = await app.inject({
       method: 'GET',
       url: '/health',

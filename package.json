@@ -1,7 +1,7 @@
 {
   "name": "note-taker",
   "version": "1.0.0",
-  "description": "Collaborative team note-taking REST API — Bluestaq Senior Staff SE Assessment",
+  "description": "Collaborative team note-taking REST API with access control and optimistic concurrency",
   "main": "dist/server.js",
   "scripts": {
     "dev": "tsx watch src/server.ts",
@@ -18,6 +18,9 @@
   "author": "",
   "license": "ISC",
   "type": "module",
+  "engines": {
+    "node": ">=24.0.0"
+  },
   "dependencies": {
     "@fastify/cors": "^11.3.1",
     "@fastify/rate-limit": "^11.2.1",
@@ -26,12 +29,13 @@
     "@prisma/client": "^5.22.0",
     "dotenv": "^18.0.8",
     "fastify": "^5.12.7",
+    "fastify-plugin": "^6.0.1",
     "fastify-type-provider-zod": "^7.0.0",
     "pg": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
+    "@types/node": "^24.0.0",
     "prisma": "^5.22.0",
     "tsx": "^4.23.15",
     "typescript": "^5.7.0",
