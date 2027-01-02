@@ -21,6 +21,16 @@ async function isTeamMember(userId: string, teamId: string): Promise<boolean> {
 }
 
 /**
+ * Check whether a user is an ADMIN of a given team.
+ */
+async function isTeamAdmin(userId: string, teamId: string): Promise<boolean> {
+  const membership = await prisma.teamMember.findUnique({
+    where: { teamId_userId: { teamId, userId } },
+  });
+  return membership?.role === 'ADMIN';
+}
+
+/**
  * Check whether the caller may access a note.
  * - Personal notes (teamId=null): only the author may access.
  * - Team notes: only members of that team may access.
@@ -266,7 +276,8 @@ export async function noteRoutes(app: FastifyInstance) {
       description:
         'Update a note. Requires the current `version` number for OCC. ' +
         'Upon successful update, captures a revision snapshot into history. ' +
-        'Set `teamId` to share/unshare the note (null = personal).',
+        'Set `teamId` to share/unshare the note (null = personal). ' +
+        'Only the author or a team ADMIN can unshare a team note or move it to another team.',
       tags: ['Notes'],
     },
   }, async (request, reply) => {
@@ -275,15 +286,12 @@ export async function noteRoutes(app: FastifyInstance) {
     const callerId = request.callerId;
 
     try {
-      // Validate editorId references a real user (if provided)
-      if (editorId) {
-        const editor = await prisma.user.findUnique({ where: { id: editorId } });
-        if (!editor) {
-          return reply.code(400).send({
-            error: 'Bad Request',
-            message: `Editor with id "${editorId}" not found. Provide a valid user UUID.`,
-          });
-        }
+      // The caller is always the editor (you can only make edits as yourself)
+      if (editorId && editorId !== callerId) {
+        return reply.code(403).send({
+          error: 'Forbidden',
+          message: 'You can only edit notes as yourself (editorId must match X-User-Id).',
+        });
       }
 
       // If changing teamId, validate the team exists and caller is a member
@@ -315,6 +323,18 @@ export async function noteRoutes(app: FastifyInstance) {
         const hasAccess = await canAccessNote(callerId, currentNote);
         if (!hasAccess) {
           return { status: 'forbidden' as const };
+        }
+
+        // Taking a note away from its team needs more than membership:
+        // only the author or an ADMIN of that team may unshare or move it
+        const leavesTeam =
+          currentNote.teamId !== null && teamId !== undefined && teamId !== currentNote.teamId;
+        if (
+          leavesTeam &&
+          currentNote.authorId !== callerId &&
+          !(await isTeamAdmin(callerId, currentNote.teamId!))
+        ) {
+          return { status: 'cannot_leave_team' as const };
         }
 
         // Detect no-op: if nothing actually changed, skip the update
@@ -367,7 +387,7 @@ export async function noteRoutes(app: FastifyInstance) {
             title: currentNote.title,
             content: currentNote.content,
             tags: currentNote.tags,
-            editorId: editorId || callerId,
+            editorId: callerId,
           },
         });
 
@@ -393,6 +413,11 @@ export async function noteRoutes(app: FastifyInstance) {
           return reply.code(403).send({
             error: 'Forbidden',
             message: 'You do not have access to this note.',
+          });
+        case 'cannot_leave_team':
+          return reply.code(403).send({
+            error: 'Forbidden',
+            message: 'Only the author or a team ADMIN can unshare this note or move it to another team.',
           });
         case 'conflict':
           return reply.code(409).send({
