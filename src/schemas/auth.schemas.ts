@@ -25,3 +25,8 @@ export const LoginBody = z.object({
   // Only a size limit here: the rules for new passwords don't matter at login
   password: z.string().min(1, 'Password is required').max(128),
 });
+
+export const ChangePasswordBody = z.object({
+  currentPassword: z.string().min(1, 'Current password is required').max(128),
+  newPassword: NewPassword,
+});

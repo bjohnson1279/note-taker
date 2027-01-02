@@ -1,8 +1,13 @@
 import { FastifyInstance } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { CREDENTIALS_BODY_LIMIT, LoginBody } from '../schemas/auth.schemas.js';
-import { verifyPassword } from '../lib/password.js';
-import { createSession, endSession } from '../lib/sessions.js';
+import { ChangePasswordBody, CREDENTIALS_BODY_LIMIT, LoginBody } from '../schemas/auth.schemas.js';
+import { hashPassword, verifyPassword } from '../lib/password.js';
+import {
+  createSessionForPassword,
+  endAllSessions,
+  endSession,
+  replacePassword,
+} from '../lib/sessions.js';
 import { prisma } from '../lib/prisma.js';
 
 export async function authRoutes(app: FastifyInstance) {
@@ -14,6 +19,13 @@ export async function authRoutes(app: FastifyInstance) {
     max: 10,
     timeWindow: '15 minutes',
     keyGenerator: (request) => `login:${(request.body as { email: string }).email}`,
+  });
+
+  // Separate from logins, so locking someone out of one doesn't lock them out of the other
+  const countPasswordChange = app.createRateLimit({
+    max: 10,
+    timeWindow: '15 minutes',
+    keyGenerator: (request) => `password:${request.callerId}`,
   });
 
   // ── LOG IN ──────────────────────────────────────────────────────────
@@ -41,8 +53,11 @@ export async function authRoutes(app: FastifyInstance) {
     }
 
     const user = await prisma.user.findUnique({ where: { email }, include: { credential: true } });
-    const valid = await verifyPassword(password, user?.credential?.passwordHash);
-    if (!user || !valid) {
+    const passwordHash = user?.credential?.passwordHash;
+    const valid = await verifyPassword(password, passwordHash);
+    const session =
+      user && passwordHash && valid ? await createSessionForPassword(user.id, passwordHash) : null;
+    if (!user || !session) {
       // The same answer for every cause, so it doesn't reveal which emails exist
       request.log.warn({ userId: user?.id }, 'Login failed');
       return reply.code(401).send({
@@ -51,9 +66,8 @@ export async function authRoutes(app: FastifyInstance) {
       });
     }
 
-    const { token, expiresAt } = await createSession(user.id);
     request.log.info({ userId: user.id }, 'Login succeeded');
-    return reply.header('Cache-Control', 'no-store').send({ token, userId: user.id, expiresAt });
+    return reply.header('Cache-Control', 'no-store').send({ ...session, userId: user.id });
   });
 
   // ── LOG OUT ─────────────────────────────────────────────────────────
@@ -66,5 +80,66 @@ export async function authRoutes(app: FastifyInstance) {
     await endSession(request.sessionId);
     request.log.info({ userId: request.callerId }, 'Logged out');
     return reply.code(204).send();
+  });
+
+  // ── LOG OUT EVERYWHERE ──────────────────────────────────────────────
+  server.post('/auth/logout-all', {
+    schema: {
+      description: 'End all of your sessions, including this one. Their tokens stop working at once.',
+      tags: ['Auth'],
+    },
+  }, async (request, reply) => {
+    await endAllSessions(request.callerId);
+    request.log.info({ userId: request.callerId }, 'Logged out everywhere');
+    return reply.code(204).send();
+  });
+
+  // ── CHANGE PASSWORD ─────────────────────────────────────────────────
+  server.post('/auth/password', {
+    bodyLimit: CREDENTIALS_BODY_LIMIT,
+    schema: {
+      body: ChangePasswordBody,
+      description:
+        'Change your password. This ends all of your sessions, including this one, ' +
+        'and returns a new token to use from now on.',
+      tags: ['Auth'],
+    },
+  }, async (request, reply) => {
+    const { currentPassword, newPassword } = request.body;
+    const userId = request.callerId;
+
+    if (newPassword === currentPassword) {
+      return reply.code(400).send({
+        error: 'Bad Request',
+        message: 'The new password must be different from the current one.',
+      });
+    }
+
+    const attempts = await countPasswordChange(request);
+    if (!attempts.isAllowed && attempts.isExceeded) {
+      request.log.warn({ userId }, 'Password change blocked: too many attempts');
+      return reply.code(429).header('Retry-After', attempts.ttlInSeconds).send({
+        error: 'Too Many Requests',
+        message: 'Too many attempts to change this password. Try again later.',
+      });
+    }
+
+    // A token alone isn't enough: whoever stole one could otherwise take over the account
+    const credential = await prisma.credential.findUnique({ where: { userId } });
+    const valid = await verifyPassword(currentPassword, credential?.passwordHash);
+    const session =
+      credential && valid
+        ? await replacePassword(userId, credential.passwordHash, await hashPassword(newPassword))
+        : null;
+    if (!session) {
+      request.log.warn({ userId }, 'Password change failed');
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'The current password is wrong.',
+      });
+    }
+
+    request.log.info({ userId }, 'Password changed');
+    return reply.header('Cache-Control', 'no-store').send({ ...session, userId });
   });
 }
