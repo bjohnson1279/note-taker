@@ -87,7 +87,8 @@ curl -H "Authorization: Bearer <token>" http://localhost:3000/notes
 
 In the Swagger docs, click **Authorize** and paste the token. The demo data from `npm run seed` comes with a random password, printed when the seed finishes.
 
-- **Sessions** end after 7 days without use, 30 days after login, or at once with `POST /auth/logout`.
+- **Sessions** end after 7 days without use, 30 days after login, or at once with `POST /auth/logout`. `POST /auth/logout-all` ends all of your sessions.
+- **Changing your password** (`POST /auth/password`) needs the current one. It ends all of your sessions, including the one you used, and returns a new token. It is limited to 10 attempts per account every 15 minutes.
 - **Login attempts** are limited to 10 per account every 15 minutes, and 20 per IP address every minute. The counts are kept in memory, so each running copy of the API has its own.
 - **Sign-ups** are limited to 10 per IP address every 15 minutes, counted the same way.
 - **Use HTTPS in production.** Passwords and tokens are sent with requests.
@@ -140,6 +141,8 @@ The API refuses to start if the value isn't a list of addresses or ranges.
 |--------|----------|-------------|
 | `POST` | `/auth/login` | Log in with an email and password; returns a session token (public) |
 | `POST` | `/auth/logout` | End the current session |
+| `POST` | `/auth/logout-all` | End all of your sessions |
+| `POST` | `/auth/password` | Change your password; ends all sessions and returns a new token |
 
 ### Users (Requires login, except signing up)
 
@@ -193,7 +196,7 @@ The API refuses to start if the value isn't a list of addresses or ranges.
 │   │   ├── password.ts # Password hashing (scrypt)
 │   │   └── sessions.ts # Session tokens: create, look up, end
 │   ├── routes/
-│   │   ├── auth.routes.ts  # Login (with attempt limits) and logout
+│   │   ├── auth.routes.ts  # Login, logout and password change (with attempt limits)
 │   │   ├── users.routes.ts # User CRUD handlers
 │   │   ├── teams.routes.ts # Team + membership handlers (ADMIN enforcement)
 │   │   └── notes.routes.ts # Note CRUD, search, pagination, OCC & access control
@@ -204,7 +207,7 @@ The API refuses to start if the value isn't a list of addresses or ranges.
 │       ├── team.schemas.ts # Zod request schemas for Teams
 │       └── note.schemas.ts # Zod request schemas for Notes
 ├── tests/
-│   ├── auth.test.ts    # Sign up, login, sessions, logout and attempt limits
+│   ├── auth.test.ts    # Sign up, login, sessions, logout, password change and attempt limits
 │   ├── errors.test.ts  # Error responses and unstorable input
 │   ├── proxy.test.ts   # Visitor addresses and limits behind a proxy
 │   ├── users.test.ts   # User endpoint integration tests
@@ -382,10 +385,10 @@ npm test
 
 **The tests delete all data in their database**, so they use their own one, set by `TEST_DATABASE_URL` in `.env` (see `.env.example`). They never use `DATABASE_URL`, and they refuse to start unless the test database's name ends in `_test`. `npm test` creates that database if needed and applies the migrations.
 
-**What's covered (126 automated tests):**
+**What's covered (136 automated tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
-- **Authentication:** Sign up, login, logout, session expiry, attempt limits, and 401 for missing or invalid tokens
+- **Authentication:** Sign up, login, logout, password change, session expiry, attempt limits, and 401 for missing or invalid tokens
 - **ADMIN role enforcement:** Non-ADMINs blocked from team member management (403)
 - **User privacy:** People outside your teams are hidden (404) unless you know their exact email
 - **Overload limits:** Sign-ups per IP address, email length and request size

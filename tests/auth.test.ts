@@ -286,4 +286,129 @@ describe('Authentication', () => {
       expect((await app.inject({ method: 'POST', url: '/auth/logout' })).statusCode).toBe(401);
     });
   });
+
+  describe('logging out everywhere', () => {
+    it('should end all of the caller\'s sessions and nobody else\'s (204)', async () => {
+      const { token } = await signUpAndLogIn();
+      const other = (await logIn()).json().token;
+      await signUp({ email: 'bob@example.com' });
+      const bob = (await logIn('bob@example.com')).json().token;
+
+      const res = await app.inject({ method: 'POST', url: '/auth/logout-all', headers: bearer(token) });
+
+      expect(res.statusCode).toBe(204);
+      expect((await listNotes(bearer(token))).statusCode).toBe(401);
+      expect((await listNotes(bearer(other))).statusCode).toBe(401);
+      expect((await listNotes(bearer(bob))).statusCode).toBe(200);
+    });
+
+    it('should require a session (401)', async () => {
+      expect((await app.inject({ method: 'POST', url: '/auth/logout-all' })).statusCode).toBe(401);
+    });
+  });
+
+  describe('changing the password', () => {
+    const NEW_PASSWORD = 'a completely new one';
+
+    const changePassword = (token: string, payload: Record<string, unknown> = {}) =>
+      app.inject({
+        method: 'POST',
+        url: '/auth/password',
+        headers: bearer(token),
+        payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD, ...payload },
+      });
+
+    it('should replace the password', async () => {
+      const { token } = await signUpAndLogIn();
+
+      expect((await changePassword(token)).statusCode).toBe(200);
+
+      expect((await logIn()).statusCode).toBe(401);
+      expect((await logIn('alice@example.com', NEW_PASSWORD)).statusCode).toBe(200);
+    });
+
+    it('should end every session, and return a new token to carry on with', async () => {
+      const { token, userId } = await signUpAndLogIn();
+      const other = (await logIn()).json().token;
+
+      const res = await changePassword(token);
+
+      expect(res.headers['cache-control']).toBe('no-store');
+      expect(res.json().userId).toBe(userId);
+      // The caller's own token ends too, since it may be the one that was stolen
+      expect((await listNotes(bearer(token))).statusCode).toBe(401);
+      expect((await listNotes(bearer(other))).statusCode).toBe(401);
+      expect((await listNotes(bearer(res.json().token))).statusCode).toBe(200);
+    });
+
+    it('should leave other accounts alone', async () => {
+      const { token } = await signUpAndLogIn();
+      await signUp({ email: 'bob@example.com' });
+      const bob = (await logIn('bob@example.com')).json().token;
+
+      await changePassword(token);
+
+      expect((await listNotes(bearer(bob))).statusCode).toBe(200);
+      expect((await logIn('bob@example.com')).statusCode).toBe(200);
+    });
+
+    it('should need the current password, so a stolen token is not enough (403)', async () => {
+      const { token } = await signUpAndLogIn();
+
+      expect((await changePassword(token, { currentPassword: 'wrong password here' })).statusCode).toBe(403);
+
+      expect((await listNotes(bearer(token))).statusCode).toBe(200);
+      expect((await logIn()).statusCode).toBe(200);
+    });
+
+    it('should apply the sign-up rules to the new password, and reject the same one (400)', async () => {
+      const { token } = await signUpAndLogIn();
+
+      for (const newPassword of ['elevenchars', 'x'.repeat(129), undefined, PASSWORD]) {
+        expect((await changePassword(token, { newPassword })).statusCode, newPassword).toBe(400);
+      }
+      expect((await logIn()).statusCode).toBe(200);
+    });
+
+    it('should block more than 10 attempts per account (429), without blocking logins', async () => {
+      const { token } = await signUpAndLogIn();
+      const wrong = { currentPassword: 'wrong password here' };
+      const attempts = await Promise.all(Array.from({ length: 10 }, () => changePassword(token, wrong)));
+      expect(attempts.every((res) => res.statusCode === 403)).toBe(true);
+
+      const blocked = await changePassword(token);
+
+      expect(blocked.statusCode).toBe(429);
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+      expect((await logIn()).statusCode).toBe(200);
+    });
+
+    it('should require a session (401)', async () => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/auth/password',
+        payload: { currentPassword: PASSWORD, newPassword: NEW_PASSWORD },
+      });
+      expect(res.statusCode).toBe(401);
+    });
+
+    it('should not let a login with the old password slip in during the change (401)', async () => {
+      const { userId } = await signUpAndLogIn();
+
+      // Hold the change open, so the login checks the old password before it is saved
+      const login = await prisma.$transaction(
+        async (tx) => {
+          await tx.credential.update({ where: { userId }, data: { passwordHash: 'changed' } });
+          await tx.session.deleteMany({ where: { userId } });
+          const pending = logIn().then((res) => res);
+          await Promise.race([pending, new Promise((resolve) => setTimeout(resolve, 2000))]);
+          return { pending };
+        },
+        { timeout: 10_000 },
+      );
+
+      expect((await login.pending).statusCode).toBe(401);
+      expect(await prisma.session.count()).toBe(0);
+    });
+  });
 });
