@@ -6,7 +6,8 @@ const prisma = new PrismaClient();
  * Seeds the database with realistic demo data so the API can be explored
  * immediately after `npm run seed`.
  *
- * Idempotent — uses upsert so it can be re-run safely without duplicates.
+ * Idempotent — can be re-run without duplicates. Re-running resets the demo
+ * users' demo notes, and leaves every other note and its history alone.
  */
 async function main() {
   console.log('🌱 Seeding database...\n');
@@ -79,10 +80,11 @@ async function main() {
   console.log(`  ✔ Memberships: ${memberships.length} team-member links`);
 
   // ── Notes ───────────────────────────────────────────────────────────
-  // Clean existing seeded notes and revisions
-  await prisma.noteRevision.deleteMany({});
+  // Clean existing seeded notes (their revisions are deleted with them).
+  // Match on the demo authors too, so a real note with the same title is kept.
   await prisma.note.deleteMany({
     where: {
+      authorId: { in: [alice.id, bob.id, carol.id, dave.id] },
       title: {
         in: [
           'API Design Principles',

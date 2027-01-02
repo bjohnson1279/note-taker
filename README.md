@@ -57,7 +57,7 @@ docker compose up -d postgres
 npm install
 npx prisma migrate dev
 
-# 3. (Optional) Seed realistic demo data
+# 3. (Optional) Seed realistic demo data (re-running it resets only the demo notes)
 npm run seed
 
 # 4. Start the dev server with hot reload
@@ -326,7 +326,7 @@ npm test
 
 **The tests delete all data in their database**, so they use their own one, set by `TEST_DATABASE_URL` in `.env` (see `.env.example`). They never use `DATABASE_URL`, and they refuse to start unless the test database's name ends in `_test`. `npm test` creates that database if needed and applies the migrations.
 
-**What's covered (77 automated tests):**
+**What's covered (80 automated tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
 - **Identity enforcement:** Missing `X-User-Id` header returns 401
@@ -337,6 +337,7 @@ npm test
 - **No-op update detection:** Unchanged fields don't bump version or write a revision
 - **Note sharing/unsharing:** Share a personal note to a team and unshare it back via PUT
 - **Unshare/move permissions:** Only the author or a team ADMIN can take a note away from its team (403)
+- **Demo seed safety:** Re-running the seed adds no duplicates and keeps real notes and their history
 - **Test database guard:** Tests refuse to run against a database that isn't named as a test one
 - **Delete permissions:** Only the author or a team ADMIN can delete a team note (403)
 - **Editor attribution:** Edits can't be credited to another user (403)
