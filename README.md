@@ -89,6 +89,7 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 
 - **Sessions** end after 7 days without use, 30 days after login, or at once with `POST /auth/logout`.
 - **Login attempts** are limited to 10 per account every 15 minutes, and 20 per IP address every minute. The counts are kept in memory, so each running copy of the API has its own.
+- **Sign-ups** are limited to 10 per IP address every 15 minutes, counted the same way.
 - **Use HTTPS in production.** Passwords and tokens are sent with requests.
 - **Not included yet:** password reset and email verification, which both need an email service.
 
@@ -99,7 +100,7 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 | **Team member management** | Only team ADMINs can add or remove members (users can self-remove) |
 | **Team details** | Only members of that team can see its member list and emails |
 | **Note creation** | `authorId` must be the logged-in user; for team notes, the author must be a team member |
-| **User listing** | Any logged-in user |
+| **User details** | Yourself and people who share a team with you. Anyone can be found by their exact email, so they can be added to a team |
 | **Signing up & logging in** | Public |
 | **Health probes & docs** | Public |
 
@@ -127,8 +128,8 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/users` | Sign up with an email, name and password (public) |
-| `GET` | `/users` | List all users |
-| `GET` | `/users/:id` | Get a user by ID (includes team memberships) |
+| `GET` | `/users` | List yourself and your teammates, or find one user by exact email (`?email=`) |
+| `GET` | `/users/:id` | Get yourself or a teammate by ID (includes the teams you share) |
 
 ### Teams (Requires login)
 
@@ -168,6 +169,7 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 │   ├── server.ts       # Entry point with graceful shutdown (SIGINT/SIGTERM)
 │   ├── lib/
 │   │   ├── prisma.ts   # Prisma singleton client
+│   │   ├── errors.ts   # Error responses that don't reveal internals
 │   │   ├── identity.ts # Session check that sets the caller on each request
 │   │   ├── password.ts # Password hashing (scrypt)
 │   │   └── sessions.ts # Session tokens: create, look up, end
@@ -177,12 +179,14 @@ In the Swagger docs, click **Authorize** and paste the token. The demo data from
 │   │   ├── teams.routes.ts # Team + membership handlers (ADMIN enforcement)
 │   │   └── notes.routes.ts # Note CRUD, search, pagination, OCC & access control
 │   └── schemas/
+│       ├── text.ts         # Shared rule for stored text
 │       ├── auth.schemas.ts # Zod schemas for emails, passwords and login
 │       ├── user.schemas.ts # Zod request schemas for Users
 │       ├── team.schemas.ts # Zod request schemas for Teams
 │       └── note.schemas.ts # Zod request schemas for Notes
 ├── tests/
 │   ├── auth.test.ts    # Sign up, login, sessions, logout and attempt limits
+│   ├── errors.test.ts  # Error responses and unstorable input
 │   ├── users.test.ts   # User endpoint integration tests
 │   ├── teams.test.ts   # Team endpoint + ADMIN role tests
 │   ├── notes.test.ts   # Note CRUD, access control, OCC, search & pagination tests
@@ -358,11 +362,14 @@ npm test
 
 **The tests delete all data in their database**, so they use their own one, set by `TEST_DATABASE_URL` in `.env` (see `.env.example`). They never use `DATABASE_URL`, and they refuse to start unless the test database's name ends in `_test`. `npm test` creates that database if needed and applies the migrations.
 
-**What's covered (106 automated tests):**
+**What's covered (117 automated tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
 - **Authentication:** Sign up, login, logout, session expiry, attempt limits, and 401 for missing or invalid tokens
 - **ADMIN role enforcement:** Non-ADMINs blocked from team member management (403)
+- **User privacy:** People outside your teams are hidden (404) unless you know their exact email
+- **Overload limits:** Sign-ups per IP address, email length and request size
+- **Error responses:** Unexpected errors don't reveal database details
 - **Self-removal:** Users can leave teams without ADMIN role
 - OCC: successful update, conflict detection (409), and not-found (404)
 - **Concurrent OCC race:** Two parallel updates — one succeeds (200), one conflicts (409)

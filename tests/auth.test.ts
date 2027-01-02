@@ -83,6 +83,32 @@ describe('Authentication', () => {
       await signUp();
       expect((await signUp({ email: 'ALICE@example.com' })).statusCode).toBe(409);
     });
+
+    it('should give one account to parallel sign-ups with the same email (201, then 409)', async () => {
+      const results = await Promise.all([signUp(), signUp()]);
+
+      expect(results.map((res) => res.statusCode).sort()).toEqual([201, 409]);
+      for (const res of results) expect(res.body).not.toMatch(/prisma|constraint/i);
+    });
+
+    it('should allow 10 sign-ups per IP address, then block more (429)', async () => {
+      const from = (remoteAddress: string, i: number) =>
+        app.inject({
+          method: 'POST',
+          url: '/users',
+          remoteAddress,
+          payload: { email: `user${i}@example.com`, name: 'User', password: PASSWORD },
+        });
+      const allowed = await Promise.all(Array.from({ length: 10 }, (_, i) => from('192.0.2.1', i)));
+      expect(allowed.every((res) => res.statusCode === 201)).toBe(true);
+
+      const blocked = await from('192.0.2.1', 10);
+
+      expect(blocked.statusCode).toBe(429);
+      expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
+      expect(await prisma.user.count()).toBe(10);
+      expect((await from('192.0.2.2', 11)).statusCode).toBe(201);
+    });
   });
 
   describe('logging in', () => {
@@ -147,6 +173,28 @@ describe('Authentication', () => {
       expect(blocked.statusCode).toBe(429);
       expect(Number(blocked.headers['retry-after'])).toBeGreaterThan(0);
       expect((await logIn('bob@example.com')).statusCode).toBe(200);
+    });
+  });
+
+  // The attempt limiter remembers each email, so long ones could fill the memory
+  describe('oversized input', () => {
+    const emailOfLength = (length: number) => {
+      const end = `@${'d'.repeat(60)}.${'d'.repeat(60)}.${'d'.repeat(60)}.example.com`;
+      return 'a'.repeat(length - end.length) + end;
+    };
+
+    it('should accept an email of 254 characters and reject a longer one (400)', async () => {
+      expect((await signUp({ email: emailOfLength(254) })).statusCode).toBe(201);
+      expect((await logIn(emailOfLength(254))).statusCode).toBe(200);
+
+      expect((await signUp({ email: emailOfLength(255) })).statusCode).toBe(400);
+      expect((await logIn(emailOfLength(255))).statusCode).toBe(400);
+    });
+
+    it('should refuse a huge body before reading it all (413)', async () => {
+      const huge = `${'a'.repeat(100_000)}@example.com`;
+      expect((await signUp({ email: huge })).statusCode).toBe(413);
+      expect((await logIn(huge)).statusCode).toBe(413);
     });
   });
 

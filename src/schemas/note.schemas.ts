@@ -1,19 +1,20 @@
 import { z } from 'zod';
+import { text } from './text.js';
 
 // ── Request Schemas ───────────────────────────────────────────────────
 
 export const CreateNoteBody = z.object({
-  title: z.string().min(1, 'Title is required').max(255),
-  content: z.string().default(''),
-  tags: z.array(z.string().trim().min(1).max(50)).default([]),
+  title: text().min(1, 'Title is required').max(255),
+  content: text().default(''),
+  tags: z.array(text().trim().min(1).max(50)).default([]),
   authorId: z.string().uuid('Author ID must be a valid UUID'),
   teamId: z.string().uuid('Team ID must be a valid UUID').nullable().optional(),
 });
 
 export const UpdateNoteBody = z.object({
-  title: z.string().min(1).max(255).optional(),
-  content: z.string().optional(),
-  tags: z.array(z.string().trim().min(1).max(50)).optional(),
+  title: text().min(1).max(255).optional(),
+  content: text().optional(),
+  tags: z.array(text().trim().min(1).max(50)).optional(),
   teamId: z.string().uuid('Team ID must be a valid UUID').nullable().optional(),
   version: z.number().int().positive(
     'Version is required for optimistic concurrency control',
@@ -28,14 +29,12 @@ export const NoteParams = z.object({
 export const NoteQuerystring = z.object({
   authorId: z.string().uuid().optional(),
   teamId: z.string().uuid().optional(),
-  tag: z
-    .string()
+  tag: text()
     .trim()
     .min(1)
     .optional()
     .describe('Filter notes containing this tag'),
-  q: z
-    .string()
+  q: text()
     .trim()
     .min(1)
     .max(100)
