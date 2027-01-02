@@ -244,7 +244,7 @@ A note's `teamId` field determines its visibility:
 | `null` | Personal — accessible only to the author |
 | set | Shared — accessible to all members of that team |
 
-Notes can be shared or unshared after creation by setting `teamId` in a `PUT /notes/:id` request. This single-field approach keeps the schema simple. A more complex system might use a separate `note_shares` join table for per-user sharing, but for team-scoped collaboration this is sufficient.
+Notes can be shared or unshared after creation by setting `teamId` in a `PUT /notes/:id` request. Any team member can edit a shared note, but only its author or an ADMIN of its team can unshare it or move it to another team. This single-field approach keeps the schema simple. A more complex system might use a separate `note_shares` join table for per-user sharing, but for team-scoped collaboration this is sufficient.
 
 ### Keyset (Cursor-based) Pagination
 
@@ -268,7 +268,7 @@ The `GET /notes?q=...` endpoint performs case-insensitive **substring matching**
 Rather than merely incrementing an integer counter for Optimistic Concurrency Control, the API synergizes OCC with audit tracking:
 - **Snapshot creation:** When `PUT /notes/:id` updates a note from version $N$ to $N+1$, the prior state is snapshot into `note_revisions` within the same database transaction.
 - **Audit trail retrieval (`GET /notes/:id/history`):** Returns the chronological history of all prior snapshots, complete with editor attribution (`editorId`), previous title, content, tags, and timestamp.
-- **Editor attribution:** The `editorId` on each revision defaults to the caller (`X-User-Id`), correctly attributing who made each change.
+- **Editor attribution:** The `editorId` on each revision is always the caller (`X-User-Id`). A `PUT` that names anyone else as `editorId` is rejected with a 403.
 
 > **Caveat:** Revisions are deleted when their parent note is deleted (`onDelete: Cascade`), and nothing in the database currently prevents edits to revision rows. For true immutability, consider adding a database trigger or policy to reject `UPDATE` and standalone `DELETE` on `note_revisions`.
 
@@ -324,7 +324,7 @@ docker compose up -d postgres
 npm test
 ```
 
-**What's covered (56 automated integration tests):**
+**What's covered (67 automated integration tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
 - **Identity enforcement:** Missing `X-User-Id` header returns 401
@@ -334,7 +334,8 @@ npm test
 - **Concurrent OCC race:** Two parallel updates — one succeeds (200), one conflicts (409)
 - **No-op update detection:** Unchanged fields don't bump version or write a revision
 - **Note sharing/unsharing:** Share a personal note to a team and unshare it back via PUT
-- **Invalid editorId validation:** Proper 400 instead of 500 for non-existent editor
+- **Unshare/move permissions:** Only the author or a team ADMIN can take a note away from its team (403)
+- **Editor attribution:** Edits can't be credited to another user (403)
 - Revision history tracking and history endpoint (`GET /notes/:id/history`)
 - Tagging and PostgreSQL array filtering (`?tag=...`)
 - Keyword search across note titles and content (`?q=...`)

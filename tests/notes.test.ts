@@ -32,6 +32,12 @@ describe('Notes API', () => {
     await prisma.teamMember.create({ data: { teamId, userId, role: 'ADMIN' } });
   });
 
+  const addTeamUser = async (email: string, role: 'ADMIN' | 'MEMBER') => {
+    const user = await prisma.user.create({ data: { email, name: email } });
+    await prisma.teamMember.create({ data: { teamId, userId: user.id, role } });
+    return user;
+  };
+
   afterAll(async () => {
     await app.close();
     await prisma.$disconnect();
@@ -482,24 +488,123 @@ describe('Notes API', () => {
     expect(res.statusCode).toBe(403);
   });
 
-  it('should return 400 for invalid editorId', async () => {
-    const note = await prisma.note.create({
-      data: { title: 'Edit Me', authorId: userId, version: 1 },
+  describe('editor attribution', () => {
+    it('should reject crediting an edit to someone else (403)', async () => {
+      const other = await prisma.user.create({ data: { email: 'other@example.com', name: 'Other' } });
+      const note = await prisma.note.create({
+        data: { title: 'Edit Me', authorId: userId, version: 1 },
+      });
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/notes/${note.id}`,
+        headers: { 'x-user-id': userId },
+        payload: { title: 'New Title', version: 1, editorId: other.id },
+      });
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json().message).toContain('editorId');
+      const unchanged = await prisma.note.findUniqueOrThrow({ where: { id: note.id } });
+      expect(unchanged.title).toBe('Edit Me');
+      expect(await prisma.noteRevision.count({ where: { noteId: note.id } })).toBe(0);
     });
 
-    const res = await app.inject({
-      method: 'PUT',
-      url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
-      payload: {
-        title: 'New Title',
-        version: 1,
-        editorId: '00000000-0000-0000-0000-000000000000',
-      },
+    it.each([
+      ['left out', false],
+      ['the caller', true],
+    ])('should record the caller as editor when editorId is %s', async (_label, sendEditorId) => {
+      const editor = await addTeamUser('editor@example.com', 'MEMBER');
+      const note = await prisma.note.create({
+        data: { title: 'Team Note', authorId: userId, teamId, version: 1 },
+      });
+
+      const res = await app.inject({
+        method: 'PUT',
+        url: `/notes/${note.id}`,
+        headers: { 'x-user-id': editor.id },
+        payload: { title: 'Edited', version: 1, ...(sendEditorId && { editorId: editor.id }) },
+      });
+
+      expect(res.statusCode).toBe(200);
+      const revisions = await prisma.noteRevision.findMany({ where: { noteId: note.id } });
+      expect(revisions.map((r) => r.editorId)).toEqual([editor.id]);
+    });
+  });
+
+  describe('taking a note away from its team', () => {
+    let noteId: string;
+    let otherTeamId: string;
+
+    beforeEach(async () => {
+      const note = await prisma.note.create({
+        data: { title: 'Team Note', authorId: userId, teamId, version: 1 },
+      });
+      noteId = note.id;
+      otherTeamId = (await prisma.team.create({ data: { name: 'Design' } })).id;
     });
 
-    expect(res.statusCode).toBe(400);
-    expect(res.json().message).toContain('Editor');
+    const changeTeam = (callerId: string, newTeamId: string | null, extra = {}) =>
+      app.inject({
+        method: 'PUT',
+        url: `/notes/${noteId}`,
+        headers: { 'x-user-id': callerId },
+        payload: { teamId: newTeamId, version: 1, ...extra },
+      });
+
+    it('should stop a member who is not the author from unsharing it (403)', async () => {
+      const member = await addTeamUser('member@example.com', 'MEMBER');
+
+      const res = await changeTeam(member.id, null);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json().message).toContain('author or a team ADMIN');
+      const unchanged = await prisma.note.findUniqueOrThrow({ where: { id: noteId } });
+      expect(unchanged).toMatchObject({ teamId, version: 1 });
+    });
+
+    it('should stop a member who is not the author from moving it to another team (403)', async () => {
+      const member = await addTeamUser('member@example.com', 'MEMBER');
+      // Being an ADMIN of the target team gives no rights over the current one
+      await prisma.teamMember.create({
+        data: { teamId: otherTeamId, userId: member.id, role: 'ADMIN' },
+      });
+
+      const res = await changeTeam(member.id, otherTeamId);
+
+      expect(res.statusCode).toBe(403);
+      const unchanged = await prisma.note.findUniqueOrThrow({ where: { id: noteId } });
+      expect(unchanged).toMatchObject({ teamId, version: 1 });
+    });
+
+    it('should let a team ADMIN who is not the author unshare it', async () => {
+      const admin = await addTeamUser('admin@example.com', 'ADMIN');
+
+      const res = await changeTeam(admin.id, null);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.teamId).toBeNull();
+    });
+
+    it('should let the author unshare it without being an ADMIN', async () => {
+      await prisma.teamMember.update({
+        where: { teamId_userId: { teamId, userId } },
+        data: { role: 'MEMBER' },
+      });
+
+      const res = await changeTeam(userId, null);
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data.teamId).toBeNull();
+    });
+
+    it('should let a member edit it while sending its current teamId', async () => {
+      const member = await addTeamUser('member@example.com', 'MEMBER');
+
+      const res = await changeTeam(member.id, teamId, { title: 'Edited' });
+
+      expect(res.statusCode).toBe(200);
+      expect(res.json().data).toMatchObject({ title: 'Edited', teamId });
+    });
   });
 
   it('should skip version bump on no-op update', async () => {
