@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { buildServer } from '../src/app';
 import { prisma } from '../src/lib/prisma';
 import { FastifyInstance } from 'fastify';
+import { signIn } from './support/signIn.js';
 
 describe('Teams API', () => {
   let app: FastifyInstance;
@@ -37,7 +38,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/teams',
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
       payload: { name: 'Backend Crew', description: 'Builds APIs' },
     });
 
@@ -60,14 +61,14 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/teams',
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
       payload: { name: 'Unique Name' },
     });
 
     expect(res.statusCode).toBe(409);
   });
 
-  it('should return 401 without X-User-Id header', async () => {
+  it('should return 401 without a session', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/teams',
@@ -86,7 +87,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/teams',
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -104,7 +105,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/teams/${team.id}`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -113,11 +114,26 @@ describe('Teams API', () => {
     expect(body.members[0].user.email).toBe('admin@example.com');
   });
 
+  it('should hide team details, including member emails, from non-members (403)', async () => {
+    const team = await prisma.team.create({ data: { name: 'Private' } });
+    const member = await prisma.user.create({ data: { email: 'hidden@test.com', name: 'Hidden' } });
+    await prisma.teamMember.create({ data: { teamId: team.id, userId: member.id } });
+
+    const res = await app.inject({
+      method: 'GET',
+      url: `/teams/${team.id}`,
+      headers: await signIn(adminId),
+    });
+
+    expect(res.statusCode).toBe(403);
+    expect(res.body).not.toContain('hidden@test.com');
+  });
+
   it('should return 404 for an unknown team', async () => {
     const res = await app.inject({
       method: 'GET',
       url: '/teams/00000000-0000-0000-0000-000000000000',
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
     });
 
     expect(res.statusCode).toBe(404);
@@ -138,7 +154,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
       payload: { userId: user.id, role: 'MEMBER' },
     });
 
@@ -162,7 +178,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
-      headers: { 'x-user-id': member.id },
+      headers: await signIn(member.id),
       payload: { userId: newUser.id },
     });
 
@@ -184,7 +200,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
       payload: { userId: user.id },
     });
 
@@ -200,7 +216,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'POST',
       url: `/teams/${team.id}/members`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
       payload: { userId: '00000000-0000-0000-0000-000000000000' },
     });
 
@@ -224,7 +240,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/${user.id}`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
     });
 
     expect(res.statusCode).toBe(204);
@@ -242,7 +258,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/${member.id}`,
-      headers: { 'x-user-id': member.id },
+      headers: await signIn(member.id),
     });
 
     expect(res.statusCode).toBe(204);
@@ -266,7 +282,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/${member2.id}`,
-      headers: { 'x-user-id': member1.id },
+      headers: await signIn(member1.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -282,7 +298,7 @@ describe('Teams API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/teams/${team.id}/members/00000000-0000-0000-0000-000000000000`,
-      headers: { 'x-user-id': adminId },
+      headers: await signIn(adminId),
     });
 
     expect(res.statusCode).toBe(404);

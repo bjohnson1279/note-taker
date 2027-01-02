@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { describe, it, expect, beforeEach, afterAll } from 'vitest';
+import { verifyPassword } from '../src/lib/password.js';
 import { prisma } from '../src/lib/prisma.js';
 
 // Run the real script in its own process, as `npm run seed` does.
@@ -63,5 +64,19 @@ describe('Demo data seed', { timeout: 60_000 }, () => {
     expect(await prisma.user.count()).toBe(4);
     expect(await prisma.note.count()).toBe(6);
     expect(await prisma.noteRevision.count()).toBe(1);
+  });
+
+  it('should print a new random password that logs the demo users in', async () => {
+    const passwords = [runSeed(), runSeed()].map(
+      (output) => /Password for every demo user: (\S+)/.exec(output.toString())?.[1],
+    );
+    expect(passwords[0]).toBeDefined();
+    expect(passwords[1]).not.toBe(passwords[0]);
+
+    const { passwordHash } = await prisma.credential.findFirstOrThrow({
+      where: { user: { email: 'alice.chen@example.com' } },
+    });
+    expect(await verifyPassword(passwords[1]!, passwordHash)).toBe(true);
+    expect(await verifyPassword(passwords[0]!, passwordHash)).toBe(false);
   });
 });

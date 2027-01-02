@@ -6,7 +6,8 @@ import fastifySwaggerUi from '@fastify/swagger-ui';
 import fastifyCors from '@fastify/cors';
 import fastifyRateLimit from '@fastify/rate-limit';
 import { prisma } from './lib/prisma.js';
-import { identityPlugin } from './lib/identity.js';
+import { identityPlugin, isPublicRoute } from './lib/identity.js';
+import { authRoutes } from './routes/auth.routes.js';
 import { noteRoutes } from './routes/notes.routes.js';
 import { userRoutes } from './routes/users.routes.js';
 import { teamRoutes } from './routes/teams.routes.js';
@@ -63,9 +64,23 @@ export async function buildServer() {
         description: 'A collaborative note-taking REST API with team-based access control and optimistic concurrency',
         version: '1.0.0',
       },
+      components: {
+        securitySchemes: {
+          session: {
+            type: 'http',
+            scheme: 'bearer',
+            description: 'The token returned by POST /auth/login',
+          },
+        },
+      },
+      security: [{ session: [] }],
     },
     // Without this the Zod objects themselves end up in the docs, not JSON Schema
-    transform: jsonSchemaTransform,
+    transform: (input) => {
+      const { schema, url } = jsonSchemaTransform(input);
+      const method = String(input.route.method);
+      return { schema: isPublicRoute(method, url) ? { ...schema, security: [] } : schema, url };
+    },
   });
 
   await app.register(fastifySwaggerUi, {
@@ -105,10 +120,11 @@ export async function buildServer() {
     }
   });
 
-  // ── Stub Identity (X-User-Id header) ────────────────────────────────
+  // ── Identity (session token) ────────────────────────────────────────
   await app.register(identityPlugin);
 
   // ── Domain Routes ───────────────────────────────────────────────────
+  await app.register(authRoutes);
   await app.register(userRoutes);
   await app.register(teamRoutes);
   await app.register(noteRoutes);

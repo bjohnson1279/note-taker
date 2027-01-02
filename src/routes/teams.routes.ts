@@ -59,7 +59,7 @@ export async function teamRoutes(app: FastifyInstance) {
   server.get('/teams/:id', {
     schema: {
       params: TeamParams,
-      description: 'Get team details including its members',
+      description: 'Get team details including its members (team members only)',
       tags: ['Teams'],
     },
   }, async (request, reply) => {
@@ -79,6 +79,14 @@ export async function teamRoutes(app: FastifyInstance) {
       return reply.code(404).send({
         error: 'Not Found',
         message: `Team with id "${id}" not found.`,
+      });
+    }
+
+    // The roster includes email addresses, so only the team itself may see it
+    if (!team.members.some((member) => member.userId === request.callerId)) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Only members of this team can see its details.',
       });
     }
 
