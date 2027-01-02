@@ -786,4 +786,67 @@ describe('Notes API', () => {
 
     expect(res.statusCode).toBe(403);
   });
+
+  describe('deleting a team note', () => {
+    let authorId: string;
+    let noteId: string;
+
+    beforeEach(async () => {
+      // The author is a plain MEMBER, so these tests separate authorship from the ADMIN role
+      const author = await addTeamUser('note-author@test.com', 'MEMBER');
+      authorId = author.id;
+      const note = await prisma.note.create({
+        data: { title: 'Team plan', authorId, teamId },
+      });
+      noteId = note.id;
+      await prisma.noteRevision.create({
+        data: { noteId, version: 1, title: 'Team plan', content: '', editorId: authorId },
+      });
+    });
+
+    const deleteAs = (callerId: string) =>
+      app.inject({
+        method: 'DELETE',
+        url: `/notes/${noteId}`,
+        headers: { 'x-user-id': callerId },
+      });
+
+    it('should stop a member who is not the author, keeping the note and its history (403)', async () => {
+      const member = await addTeamUser('member@test.com', 'MEMBER');
+
+      const res = await deleteAs(member.id);
+
+      expect(res.statusCode).toBe(403);
+      expect(res.json().message).toBe('Only the author or a team ADMIN can delete this note.');
+      expect(await prisma.note.count({ where: { id: noteId } })).toBe(1);
+      expect(await prisma.noteRevision.count({ where: { noteId } })).toBe(1);
+    });
+
+    it('should stop an ADMIN of a different team who is only a member here (403)', async () => {
+      const member = await addTeamUser('other-admin@test.com', 'MEMBER');
+      const otherTeam = await prisma.team.create({ data: { name: 'Design' } });
+      await prisma.teamMember.create({
+        data: { teamId: otherTeam.id, userId: member.id, role: 'ADMIN' },
+      });
+
+      const res = await deleteAs(member.id);
+
+      expect(res.statusCode).toBe(403);
+      expect(await prisma.note.count({ where: { id: noteId } })).toBe(1);
+    });
+
+    it('should let a team ADMIN who is not the author delete it (204)', async () => {
+      const res = await deleteAs(userId);
+
+      expect(res.statusCode).toBe(204);
+      expect(await prisma.note.count({ where: { id: noteId } })).toBe(0);
+    });
+
+    it('should let the author delete it without being an ADMIN (204)', async () => {
+      const res = await deleteAs(authorId);
+
+      expect(res.statusCode).toBe(204);
+      expect(await prisma.note.count({ where: { id: noteId } })).toBe(0);
+    });
+  });
 });

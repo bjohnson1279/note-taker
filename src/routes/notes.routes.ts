@@ -441,7 +441,9 @@ export async function noteRoutes(app: FastifyInstance) {
   server.delete('/notes/:id', {
     schema: {
       params: NoteParams,
-      description: 'Delete a note by its ID (access-controlled)',
+      description:
+        'Delete a note and its revision history. ' +
+        'Only the author or a team ADMIN can delete a team note.',
       tags: ['Notes'],
     },
   }, async (request, reply) => {
@@ -460,6 +462,19 @@ export async function noteRoutes(app: FastifyInstance) {
       return reply.code(403).send({
         error: 'Forbidden',
         message: 'You do not have access to this note.',
+      });
+    }
+
+    // Deleting a team note also deletes its history, so it needs more than
+    // membership: only the author or an ADMIN of that team may do it
+    if (
+      note.teamId !== null &&
+      note.authorId !== request.callerId &&
+      !(await isTeamAdmin(request.callerId, note.teamId))
+    ) {
+      return reply.code(403).send({
+        error: 'Forbidden',
+        message: 'Only the author or a team ADMIN can delete this note.',
       });
     }
 
