@@ -44,6 +44,8 @@ COPY --chown=node:node package.json package-lock.json ./
 COPY --chown=node:node --from=builder /app/node_modules ./node_modules
 COPY --chown=node:node --from=builder /app/dist ./dist
 COPY --chown=node:node --from=builder /app/prisma ./prisma
+# The seed script uses the app's password hashing
+COPY --chown=node:node --from=builder /app/src/lib/password.ts ./src/lib/password.ts
 
 EXPOSE 3000
 

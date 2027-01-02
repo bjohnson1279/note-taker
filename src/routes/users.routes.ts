@@ -1,6 +1,7 @@
 import { FastifyInstance } from 'fastify';
 import { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { CreateUserBody, UserParams } from '../schemas/user.schemas.js';
+import { hashPassword } from '../lib/password.js';
 import { prisma } from '../lib/prisma.js';
 
 export async function userRoutes(app: FastifyInstance) {
@@ -10,11 +11,11 @@ export async function userRoutes(app: FastifyInstance) {
   server.post('/users', {
     schema: {
       body: CreateUserBody,
-      description: 'Register a new user',
+      description: 'Sign up as a new user. Then log in with POST /auth/login.',
       tags: ['Users'],
     },
   }, async (request, reply) => {
-    const { email, name } = request.body;
+    const { email, name, password } = request.body;
 
     // Guard: email uniqueness (Prisma would throw, but a clear 409 is friendlier)
     const existing = await prisma.user.findUnique({ where: { email } });
@@ -25,7 +26,10 @@ export async function userRoutes(app: FastifyInstance) {
       });
     }
 
-    const user = await prisma.user.create({ data: { email, name } });
+    const passwordHash = await hashPassword(password);
+    const user = await prisma.user.create({
+      data: { email, name, credential: { create: { passwordHash } } },
+    });
     return reply.code(201).send(user);
   });
 

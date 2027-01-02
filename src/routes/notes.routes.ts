@@ -64,7 +64,7 @@ export async function noteRoutes(app: FastifyInstance) {
     if (request.callerId !== authorId) {
       return reply.code(403).send({
         error: 'Forbidden',
-        message: 'You can only create notes as yourself (authorId must match X-User-Id).',
+        message: 'You can only create notes as yourself (authorId must be your own user ID).',
       });
     }
 
@@ -290,7 +290,7 @@ export async function noteRoutes(app: FastifyInstance) {
       if (editorId && editorId !== callerId) {
         return reply.code(403).send({
           error: 'Forbidden',
-          message: 'You can only edit notes as yourself (editorId must match X-User-Id).',
+          message: 'You can only edit notes as yourself (editorId must be your own user ID).',
         });
       }
 

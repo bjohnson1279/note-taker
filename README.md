@@ -70,23 +70,38 @@ The API is live at **http://localhost:3000**. Interactive Swagger docs are at **
 
 ## Identity & Access Control
 
-All protected endpoints require an `X-User-Id` header containing a valid user UUID. This header-based stub replaces a full authentication layer (JWT, OAuth, etc.) while enforcing real authorization rules:
+Sign up, log in, then send the token you get back with every other request:
 
 ```bash
-# Example: list notes as user alice
-curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
+# 1. Sign up (passwords need at least 12 characters)
+curl -X POST http://localhost:3000/users -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","name":"Alice","password":"<your password>"}'
+
+# 2. Log in. The response contains "token"
+curl -X POST http://localhost:3000/auth/login -H "Content-Type: application/json" \
+  -d '{"email":"alice@example.com","password":"<your password>"}'
+
+# 3. Use the token
+curl -H "Authorization: Bearer <token>" http://localhost:3000/notes
 ```
+
+In the Swagger docs, click **Authorize** and paste the token. The demo data from `npm run seed` comes with a random password, printed when the seed finishes.
+
+- **Sessions** end after 7 days without use, 30 days after login, or at once with `POST /auth/logout`.
+- **Login attempts** are limited to 10 per account every 15 minutes, and 20 per IP address every minute. The counts are kept in memory, so each running copy of the API has its own.
+- **Use HTTPS in production.** Passwords and tokens are sent with requests.
+- **Not included yet:** password reset and email verification, which both need an email service.
 
 | Resource | Rule |
 |----------|------|
 | **Personal notes** (`teamId = null`) | Only the author can read, update, or delete |
 | **Team notes** (`teamId` set) | Only members of that team can read or update; only the author (while still a member) or a team ADMIN can delete |
 | **Team member management** | Only team ADMINs can add or remove members (users can self-remove) |
-| **Note creation** | `authorId` must match `X-User-Id`; for team notes, the author must be a team member |
-| **User registration & listing** | Public (no `X-User-Id` required) |
+| **Team details** | Only members of that team can see its member list and emails |
+| **Note creation** | `authorId` must be the logged-in user; for team notes, the author must be a team member |
+| **User listing** | Any logged-in user |
+| **Signing up & logging in** | Public |
 | **Health probes & docs** | Public |
-
-> In production, the `X-User-Id` header would be replaced by a Fastify `preHandler` hook extracting the user ID from a verified JWT — the authorization logic stays the same.
 
 ---
 
@@ -100,25 +115,32 @@ curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
 | `GET` | `/health/ready` | Readiness probe (verifies database connectivity) |
 | `GET` | `/docs` | Interactive Swagger UI |
 
-### Users (Public)
+### Auth
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| `POST` | `/users` | Create a user |
+| `POST` | `/auth/login` | Log in with an email and password; returns a session token (public) |
+| `POST` | `/auth/logout` | End the current session |
+
+### Users (Requires login, except signing up)
+
+| Method | Endpoint | Description |
+|--------|----------|-------------|
+| `POST` | `/users` | Sign up with an email, name and password (public) |
 | `GET` | `/users` | List all users |
 | `GET` | `/users/:id` | Get a user by ID (includes team memberships) |
 
-### Teams (Requires `X-User-Id`)
+### Teams (Requires login)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/teams` | Create a team (caller auto-added as ADMIN) |
 | `GET` | `/teams` | List all teams (with member/note counts) |
-| `GET` | `/teams/:id` | Get team details + member roster |
+| `GET` | `/teams/:id` | Get team details + member roster (team members only) |
 | `POST` | `/teams/:id/members` | Add a user to a team (ADMIN only) |
 | `DELETE` | `/teams/:id/members/:userId` | Remove a user from a team (ADMIN only, or self-removal) |
 
-### Notes (Requires `X-User-Id`)
+### Notes (Requires login)
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
@@ -146,16 +168,21 @@ curl -H "X-User-Id: <alice-uuid>" http://localhost:3000/notes
 │   ├── server.ts       # Entry point with graceful shutdown (SIGINT/SIGTERM)
 │   ├── lib/
 │   │   ├── prisma.ts   # Prisma singleton client
-│   │   └── identity.ts # X-User-Id header identity stub & access control hook
+│   │   ├── identity.ts # Session check that sets the caller on each request
+│   │   ├── password.ts # Password hashing (scrypt)
+│   │   └── sessions.ts # Session tokens: create, look up, end
 │   ├── routes/
+│   │   ├── auth.routes.ts  # Login (with attempt limits) and logout
 │   │   ├── users.routes.ts # User CRUD handlers
 │   │   ├── teams.routes.ts # Team + membership handlers (ADMIN enforcement)
 │   │   └── notes.routes.ts # Note CRUD, search, pagination, OCC & access control
 │   └── schemas/
+│       ├── auth.schemas.ts # Zod schemas for emails, passwords and login
 │       ├── user.schemas.ts # Zod request schemas for Users
 │       ├── team.schemas.ts # Zod request schemas for Teams
 │       └── note.schemas.ts # Zod request schemas for Notes
 ├── tests/
+│   ├── auth.test.ts    # Sign up, login, sessions, logout and attempt limits
 │   ├── users.test.ts   # User endpoint integration tests
 │   ├── teams.test.ts   # Team endpoint + ADMIN role tests
 │   ├── notes.test.ts   # Note CRUD, access control, OCC, search & pagination tests
@@ -220,14 +247,19 @@ Prisma's standard `update()` method restricts the `where` clause to `@id` or `@u
 
 ### Identity & Authorization Model
 
-User identity is extracted from the `X-User-Id` HTTP header — a lightweight stub that demonstrates the authorization model without requiring full authentication infrastructure (JWT issuance, refresh tokens, etc.):
+Callers log in with an email and password and get a random session token. `src/lib/identity.ts` checks it on every request and sets `request.callerId`, which the rules below rely on.
+
+- **Sessions in the database rather than JWTs:** logging out or removing a user takes effect immediately, at the cost of one indexed lookup per request.
+- **Only hashes are stored:** passwords with salted scrypt, tokens with SHA-256. A copy of the database is not enough to log in.
+- **Hashes live in their own table** (`credentials`), so a query that returns whole users can't leak them.
+- **Login gives the same answer** for a wrong password and an unknown email, and does the same hashing work for both. Signing up does still reveal whether an email is taken (409).
+
+Authorization rules:
 
 - **Personal notes** are accessible only to the author
 - **Team notes** are accessible only to members of the note's team
 - **Team administration** (add/remove members) requires the `ADMIN` role
 - Access control is enforced on **every read, update, and delete** — not just on create
-
-In production, a Fastify `preHandler` hook would extract the user ID from a verified JWT and populate `request.callerId` in exactly the same way — the downstream authorization logic would not change.
 
 ### UUIDs over Auto-Increment IDs
 
@@ -268,7 +300,7 @@ The `GET /notes?q=...` endpoint performs case-insensitive **substring matching**
 Rather than merely incrementing an integer counter for Optimistic Concurrency Control, the API synergizes OCC with audit tracking:
 - **Snapshot creation:** When `PUT /notes/:id` updates a note from version $N$ to $N+1$, the prior state is snapshot into `note_revisions` within the same database transaction.
 - **Audit trail retrieval (`GET /notes/:id/history`):** Returns the chronological history of all prior snapshots, complete with editor attribution (`editorId`), previous title, content, tags, and timestamp.
-- **Editor attribution:** The `editorId` on each revision is always the caller (`X-User-Id`). A `PUT` that names anyone else as `editorId` is rejected with a 403.
+- **Editor attribution:** The `editorId` on each revision is always the logged-in caller. A `PUT` that names anyone else as `editorId` is rejected with a 403.
 
 > **Caveat:** Revisions are deleted when their parent note is deleted (`onDelete: Cascade`), and nothing in the database currently prevents edits to revision rows. For true immutability, consider adding a database trigger or policy to reject `UPDATE` and standalone `DELETE` on `note_revisions`.
 
@@ -326,10 +358,10 @@ npm test
 
 **The tests delete all data in their database**, so they use their own one, set by `TEST_DATABASE_URL` in `.env` (see `.env.example`). They never use `DATABASE_URL`, and they refuse to start unless the test database's name ends in `_test`. `npm test` creates that database if needed and applies the migrations.
 
-**What's covered (80 automated tests):**
+**What's covered (106 automated tests):**
 - Full CRUD lifecycle for Users, Teams, and Notes
 - **Access control:** Non-members blocked from reading, updating, and deleting team/personal notes (403)
-- **Identity enforcement:** Missing `X-User-Id` header returns 401
+- **Authentication:** Sign up, login, logout, session expiry, attempt limits, and 401 for missing or invalid tokens
 - **ADMIN role enforcement:** Non-ADMINs blocked from team member management (403)
 - **Self-removal:** Users can leave teams without ADMIN role
 - OCC: successful update, conflict detection (409), and not-found (404)
@@ -353,7 +385,7 @@ npm test
 
 ## What I'd Add Given More Time
 
-- **Full authentication** — JWT-based auth with token issuance and refresh, replacing the `X-User-Id` stub
+- **Password reset and email verification** — Both need an email service
 - **Soft deletes** — `deletedAt` timestamp instead of hard deletes, with restore capability (also makes revision history truly durable)
 - **Database-level revision immutability** — A PostgreSQL trigger or policy rejecting `UPDATE` / `DELETE` on `note_revisions`
 - **True full-text search** — PostgreSQL `tsvector` with a GIN index for ranked, stemmed search results

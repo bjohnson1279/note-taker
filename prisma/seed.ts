@@ -1,4 +1,6 @@
+import { randomBytes } from 'node:crypto';
 import { PrismaClient, TeamRole } from '@prisma/client';
+import { hashPassword } from '../src/lib/password.js';
 
 const prisma = new PrismaClient();
 
@@ -38,6 +40,21 @@ async function main() {
   });
 
   console.log(`  ✔ Users: ${alice.name}, ${bob.name}, ${carol.name}, ${dave.name}`);
+
+  // ── Passwords ───────────────────────────────────────────────────────
+  // Random on every run: a password written here would open these accounts
+  // on any server that was ever seeded. Their old sessions end too.
+  const demoUserIds = [alice.id, bob.id, carol.id, dave.id];
+  const password = randomBytes(12).toString('base64url');
+  const passwordHash = await hashPassword(password);
+  for (const userId of demoUserIds) {
+    await prisma.credential.upsert({
+      where: { userId },
+      update: { passwordHash },
+      create: { userId, passwordHash },
+    });
+  }
+  await prisma.session.deleteMany({ where: { userId: { in: demoUserIds } } });
 
   // ── Teams ───────────────────────────────────────────────────────────
   const backend = await prisma.team.upsert({
@@ -84,7 +101,7 @@ async function main() {
   // Match on the demo authors too, so a real note with the same title is kept.
   await prisma.note.deleteMany({
     where: {
-      authorId: { in: [alice.id, bob.id, carol.id, dave.id] },
+      authorId: { in: demoUserIds },
       title: {
         in: [
           'API Design Principles',
@@ -244,10 +261,16 @@ async function main() {
 
   // ── Summary ─────────────────────────────────────────────────────────
   console.log('\n✅ Seed complete!\n');
-  console.log('Try these requests (include X-User-Id header):');
-  console.log(`  curl -H "X-User-Id: ${alice.id}" http://localhost:3000/notes`);
-  console.log(`  curl -H "X-User-Id: ${alice.id}" http://localhost:3000/notes?tag=security`);
-  console.log(`  curl -H "X-User-Id: ${bob.id}" http://localhost:3000/notes/${note2.id}/history`);
+  console.log(`Password for every demo user: ${password}`);
+  console.log('(Shown once. Run the seed again for a new one.)\n');
+  console.log('Log in, then send the returned token with each request:');
+  console.log(
+    `  curl -X POST http://localhost:3000/auth/login -H "Content-Type: application/json" ` +
+      `-d '{"email":"${alice.email}","password":"${password}"}'`,
+  );
+  console.log('  curl -H "Authorization: Bearer <token>" http://localhost:3000/notes');
+  console.log('  curl -H "Authorization: Bearer <token>" "http://localhost:3000/notes?tag=api"');
+  console.log(`  curl -H "Authorization: Bearer <token>" http://localhost:3000/notes/${note2.id}/history`);
   console.log('  GET  http://localhost:3000/docs        ← Swagger UI');
 }
 

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeAll, beforeEach, afterAll } from 'vitest';
 import { buildServer } from '../src/app.js';
 import { prisma } from '../src/lib/prisma.js';
 import { FastifyInstance } from 'fastify';
+import { signIn } from './support/signIn.js';
 
 describe('Notes API', () => {
   let app: FastifyInstance;
@@ -49,7 +50,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: {
         title: 'My Note',
         content: 'Private thoughts',
@@ -70,7 +71,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { title: 'Shared Note', authorId: userId, teamId },
     });
 
@@ -86,7 +87,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
-      headers: { 'x-user-id': outsider.id },
+      headers: await signIn(outsider.id),
       payload: { title: 'Sneaky', authorId: outsider.id, teamId },
     });
 
@@ -101,15 +102,15 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
-      headers: { 'x-user-id': other.id },
+      headers: await signIn(other.id),
       payload: { title: 'Impersonation', authorId: userId },
     });
 
     expect(res.statusCode).toBe(403);
-    expect(res.json().message).toContain('authorId must match X-User-Id');
+    expect(res.json().message).toContain('authorId must be your own user ID');
   });
 
-  it('should return 401 without X-User-Id header', async () => {
+  it('should return 401 without a session', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
@@ -119,19 +120,17 @@ describe('Notes API', () => {
     expect(res.statusCode).toBe(401);
   });
 
-  it('should return 404 if the author does not exist', async () => {
-    const fakeId = '00000000-0000-0000-0000-000000000000';
+  it('should stop accepting a session once its user is deleted (401)', async () => {
+    const headers = await signIn(userId);
+    await prisma.user.delete({ where: { id: userId } });
+
     const res = await app.inject({
       method: 'POST',
       url: '/notes',
-      headers: { 'x-user-id': fakeId },
-      payload: {
-        title: 'Orphan',
-        authorId: fakeId,
-      },
+      headers,
+      payload: { title: 'Orphan', authorId: userId },
     });
 
-    // Identity middleware returns 401 for non-existent user
     expect(res.statusCode).toBe(401);
   });
 
@@ -155,7 +154,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -178,7 +177,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -200,7 +199,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes?authorId=${userId}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.json().data).toHaveLength(1);
@@ -216,7 +215,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes?teamId=${teamId}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.json().data).toHaveLength(1);
@@ -234,7 +233,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes?tag=security',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -262,7 +261,7 @@ describe('Notes API', () => {
     const resTitle = await app.inject({
       method: 'GET',
       url: '/notes?q=kubernetes',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
     expect(resTitle.statusCode).toBe(200);
     expect(resTitle.json().data).toHaveLength(1);
@@ -272,7 +271,7 @@ describe('Notes API', () => {
     const resContent = await app.inject({
       method: 'GET',
       url: '/notes?q=tacos',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
     expect(resContent.statusCode).toBe(200);
     expect(resContent.json().data).toHaveLength(1);
@@ -282,7 +281,7 @@ describe('Notes API', () => {
     const resEmpty = await app.inject({
       method: 'GET',
       url: '/notes?q=nonexistentquery',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
     expect(resEmpty.statusCode).toBe(200);
     expect(resEmpty.json().data).toHaveLength(0);
@@ -304,7 +303,7 @@ describe('Notes API', () => {
     const page1Res = await app.inject({
       method: 'GET',
       url: '/notes?limit=2',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
     expect(page1Res.statusCode).toBe(200);
     const page1 = page1Res.json();
@@ -316,7 +315,7 @@ describe('Notes API', () => {
     const page2Res = await app.inject({
       method: 'GET',
       url: `/notes?limit=2&cursor=${page1.pagination.nextCursor}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
     expect(page2Res.statusCode).toBe(200);
     const page2 = page2Res.json();
@@ -335,7 +334,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(200);
@@ -348,7 +347,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes/00000000-0000-0000-0000-000000000000',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(404);
@@ -366,7 +365,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': outsider.id },
+      headers: await signIn(outsider.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -384,7 +383,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': other.id },
+      headers: await signIn(other.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -406,7 +405,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: {
         title: 'Updated Title',
         content: 'Updated Content',
@@ -423,7 +422,7 @@ describe('Notes API', () => {
     const historyRes = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}/history`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(historyRes.statusCode).toBe(200);
@@ -449,7 +448,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { title: 'Too Late', version: 1 },
     });
 
@@ -462,7 +461,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: '/notes/00000000-0000-0000-0000-000000000000',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { title: 'Ghost', version: 1 },
     });
 
@@ -481,7 +480,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': outsider.id },
+      headers: await signIn(outsider.id),
       payload: { title: 'Hacked', version: 1 },
     });
 
@@ -498,7 +497,7 @@ describe('Notes API', () => {
       const res = await app.inject({
         method: 'PUT',
         url: `/notes/${note.id}`,
-        headers: { 'x-user-id': userId },
+        headers: await signIn(userId),
         payload: { title: 'New Title', version: 1, editorId: other.id },
       });
 
@@ -521,7 +520,7 @@ describe('Notes API', () => {
       const res = await app.inject({
         method: 'PUT',
         url: `/notes/${note.id}`,
-        headers: { 'x-user-id': editor.id },
+        headers: await signIn(editor.id),
         payload: { title: 'Edited', version: 1, ...(sendEditorId && { editorId: editor.id }) },
       });
 
@@ -543,11 +542,11 @@ describe('Notes API', () => {
       otherTeamId = (await prisma.team.create({ data: { name: 'Design' } })).id;
     });
 
-    const changeTeam = (callerId: string, newTeamId: string | null, extra = {}) =>
+    const changeTeam = async (callerId: string, newTeamId: string | null, extra = {}) =>
       app.inject({
         method: 'PUT',
         url: `/notes/${noteId}`,
-        headers: { 'x-user-id': callerId },
+        headers: await signIn(callerId),
         payload: { teamId: newTeamId, version: 1, ...extra },
       });
 
@@ -615,7 +614,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { title: 'Stable', content: 'Content', tags: ['a'], version: 1 },
     });
 
@@ -638,7 +637,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { teamId, version: 1 },
     });
 
@@ -654,7 +653,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'PUT',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
       payload: { teamId: null, version: 1 },
     });
 
@@ -677,13 +676,13 @@ describe('Notes API', () => {
       app.inject({
         method: 'PUT',
         url: `/notes/${note.id}`,
-        headers: { 'x-user-id': userId },
+        headers: await signIn(userId),
         payload: { title: 'Update A', version: 1 },
       }),
       app.inject({
         method: 'PUT',
         url: `/notes/${note.id}`,
-        headers: { 'x-user-id': teammate.id },
+        headers: await signIn(teammate.id),
         payload: { title: 'Update B', version: 1 },
       }),
     ]);
@@ -697,7 +696,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: '/notes/00000000-0000-0000-0000-000000000000/history',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(404);
@@ -715,7 +714,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'GET',
       url: `/notes/${note.id}/history`,
-      headers: { 'x-user-id': outsider.id },
+      headers: await signIn(outsider.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -731,7 +730,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(204);
@@ -745,7 +744,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: '/notes/00000000-0000-0000-0000-000000000000',
-      headers: { 'x-user-id': userId },
+      headers: await signIn(userId),
     });
 
     expect(res.statusCode).toBe(404);
@@ -763,7 +762,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': outsider.id },
+      headers: await signIn(outsider.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -781,7 +780,7 @@ describe('Notes API', () => {
     const res = await app.inject({
       method: 'DELETE',
       url: `/notes/${note.id}`,
-      headers: { 'x-user-id': other.id },
+      headers: await signIn(other.id),
     });
 
     expect(res.statusCode).toBe(403);
@@ -804,11 +803,11 @@ describe('Notes API', () => {
       });
     });
 
-    const deleteAs = (callerId: string) =>
+    const deleteAs = async (callerId: string) =>
       app.inject({
         method: 'DELETE',
         url: `/notes/${noteId}`,
-        headers: { 'x-user-id': callerId },
+        headers: await signIn(callerId),
       });
 
     it('should stop a member who is not the author, keeping the note and its history (403)', async () => {
