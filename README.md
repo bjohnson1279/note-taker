@@ -20,7 +20,7 @@ A REST API backend for small teams to capture, organize, and collaborate on note
 
 ## Quick Start
 
-> **Prerequisites:** Docker (or Node.js ≥ 20 if running outside Docker).
+> **Prerequisites:** Docker (or Node.js ≥ 24 if running outside Docker).
 
 You can run the entire stack containerized with one command, or run PostgreSQL in Docker while developing locally on your host.
 
